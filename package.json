@@ -1,0 +1,15 @@
+{
+  "name": "obd-mcp",
+  "version": "0.1.0",
+  "description": "MCP server that lets Claude read OBD-II car data via an ELM327 adapter",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "check:pids": "node scripts/check-pids.js"
+  },
+  "author": "Manos Karapiperakis",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  }
+}
