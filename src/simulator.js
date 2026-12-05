@@ -1,0 +1,149 @@
+// =====================================================================================
+// simulator.js: a fake car + fake ELM327 adapter, so everything can be tested at a desk.
+//
+// A real setup looks like this:
+//
+//   our code  --"010C\r"-->  ELM327 adapter  --CAN bus-->  car ECU
+//   our code  <--"41 0C 0C 30"--  ELM327  <--------------  car ECU
+//
+// The simulator replaces BOTH the adapter and the car. It receives the same text
+// commands and answers with the same text replies, so the code above it (the driver in
+// step 4, the MCP server in step 5) can't tell the difference.
+//
+// The fake car:
+// - is idling (~780 rpm, 0 km/h)
+// - starts cold (25 °C) and warms up to 90 °C over about 2 minutes
+// - has small random wobbles so live readings change between requests
+// - has one stored fault code, P0171 ("system too lean"), and fuel trims that match it
+//
+// Encoding is the reverse of pids.js: there we turn bytes into values (decode),
+// here we turn values into bytes (encode). If pids.js says  value = A - 40,
+// the simulator must send  A = value + 40.
+// =====================================================================================
+
+// Number -> 2-digit uppercase hex string, the way an ELM327 prints bytes.
+// Examples: 5 -> "05", 255 -> "FF", 113 -> "71"
+const hex = (n) => n.toString(16).toUpperCase().padStart(2, '0');
+
+// Splits a number bigger than 255 into two bytes [A, B], so that 256*A + B = v.
+// This is the reverse of the "256 * a + b" in pids.js.
+//   v >> 8   = drop the low 8 bits -> the "high" byte (A)
+//   v & 0xff = keep only the low 8 bits -> the "low" byte (B)
+// Example: 3120 -> [12, 48] because 256*12 + 48 = 3120
+const twoBytes = (v) => [v >> 8, v & 0xff];
+
+export class Simulator {
+  constructor() {
+    // Remember when the "engine" started, so values can change over time.
+    this.start = Date.now();
+
+    // Stored fault codes, as raw byte pairs (the same format the car sends).
+    // [0x01, 0x71] decodes to P0171; see decodeDtcBytes in pids.js.
+    this.dtcs = [[0x01, 0x71]];
+  }
+
+  // -----------------------------------------------------------------------------------
+  // The current state of the fake engine, in real units (rpm, °C, %...).
+  // Called on every request, so each reading is slightly different.
+  // -----------------------------------------------------------------------------------
+  state() {
+    const t = (Date.now() - this.start) / 1000; // seconds since start
+
+    // A slow wave between -1 and +1 (a full cycle takes ~19 s). Added to a few values
+    // so they drift together, like a real idling engine hunting slightly.
+    const wobble = Math.sin(t / 3);
+
+    return {
+      rpm: 780 + wobble * 40 + Math.random() * 20,   // ~740-840 rpm
+      speed: 0,                                      // parked
+      coolant: Math.min(90, 25 + t * 0.5),           // +0.5 °C per second, capped at 90
+      load: 22 + wobble * 3,                         // % engine load
+      throttle: 14,                                  // % (closed throttle still reads >0)
+      iat: 28,                                       // intake air temp, °C
+      stft: 6 + Math.random() * 2,                   // short-term fuel trim, %
+      ltft: 9,                                       // long-term fuel trim, %
+      // Positive trims mean the ECU is adding fuel: consistent with the P0171 lean code.
+      voltage: 14.1 + Math.random() * 0.1,           // alternator charging, V
+      fuel: 63,                                      // % tank
+      maf: 3.4 + wobble * 0.3,                       // mass air flow, g/s
+      runtime: Math.floor(t),                        // seconds since engine start
+    };
+  }
+
+  // -----------------------------------------------------------------------------------
+  // Handle one command and return the reply text, exactly like an ELM327 would
+  // (minus the trailing ">" prompt, which the transport adds in step 3).
+  //
+  // There are two kinds of command:
+  //   "AT..."  - settings for the adapter itself (reset, echo off, ...). Never reach the car.
+  //   hex      - OBD requests passed to the car: mode (2 hex digits) + optional PID.
+  // -----------------------------------------------------------------------------------
+  handle(cmd) {
+    // Normalise: "01 0c" and "010C" mean the same thing to a real adapter.
+    cmd = cmd.toUpperCase().replace(/\s+/g, '');
+
+    // ---- Adapter (AT) commands -------------------------------------------------------
+    if (cmd.startsWith('AT')) {
+      if (cmd === 'ATZ') return 'ELM327 v1.5 (simulated)';               // reset: prints its version
+      if (cmd === 'ATRV') return `${this.state().voltage.toFixed(1)}V`;   // read battery voltage
+      if (cmd === 'ATDPN') return 'A6';                                   // which protocol? A6 = auto-detected CAN 11-bit 500k
+      return 'OK';                                                        // every other setting: just accept it
+    }
+
+    // ---- Mode 03: read stored fault codes -------------------------------------------
+    // Reply: "43" (0x40 + 3) followed by the code bytes. "43 00" means no codes.
+    if (cmd === '03') {
+      if (!this.dtcs.length) return '43 00';
+      return '43 ' + this.dtcs.flat().map(hex).join(' ');   // [[1,0x71]] -> "43 01 71"
+    }
+
+    // ---- Mode 04: clear fault codes ---------------------------------------------------
+    // Reply: "44" (0x40 + 4) means done.
+    if (cmd === '04') {
+      this.dtcs = [];
+      return '44';
+    }
+
+    // ---- Mode 09 PID 02: VIN (vehicle identification number) ----------------------
+    // The 17-character VIN is sent as ASCII codes: 'W' -> 0x57, etc.
+    // "49 02 01" = reply to mode 09, PID 02, message number 1.
+    if (cmd === '0902') {
+      const vin = 'WVWZZZ1KZ6W000001'; // made-up VIN in a realistic format
+      return '49 02 01 ' + [...vin].map((c) => hex(c.charCodeAt(0))).join(' ');
+    }
+
+    // ---- Mode 01: live data -----------------------------------------------------------
+    if (cmd.startsWith('01')) {
+      const pid = cmd.slice(2, 4); // "010C" -> "0C"
+      const s = this.state();
+
+      // For each PID: the bytes the car would send. Each line reverses a formula in pids.js.
+      const encoded = {
+        // PID 00 is special: a 32-bit "which PIDs do I support" bitmap. Real software
+        // uses it to skip unsupported PIDs. Ours is approximate and nothing reads it yet.
+        '00': [0xbe, 0x3f, 0xb8, 0x13],
+        '04': [Math.round((s.load * 255) / 100)],         // pids.js: A*100/255
+        '05': [Math.round(s.coolant + 40)],                // pids.js: A - 40
+        '06': [Math.round((s.stft * 128) / 100 + 128)],   // pids.js: (A-128)*100/128
+        '07': [Math.round((s.ltft * 128) / 100 + 128)],
+        '0C': twoBytes(Math.round(s.rpm * 4)),             // pids.js: (256A+B)/4
+        '0D': [s.speed],
+        '0F': [s.iat + 40],
+        '10': twoBytes(Math.round(s.maf * 100)),           // pids.js: (256A+B)/100
+        '11': [Math.round((s.throttle * 255) / 100)],
+        '1F': twoBytes(s.runtime),                         // pids.js: 256A+B
+        '2F': [Math.round((s.fuel * 255) / 100)],
+        '42': twoBytes(Math.round(s.voltage * 1000)),     // pids.js: (256A+B)/1000
+      }[pid];
+
+      // A PID this car doesn't support (e.g. oil temp 5C). Real cars answer the same way.
+      if (!encoded) return 'NO DATA';
+
+      // "41" (0x40 + 1) + the PID echoed back + the data bytes
+      return `41 ${pid} ` + encoded.map(hex).join(' ');
+    }
+
+    // ELM327's reply to a command it doesn't understand.
+    return '?';
+  }
+}

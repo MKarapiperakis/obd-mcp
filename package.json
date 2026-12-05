@@ -5,7 +5,8 @@
   "main": "src/index.js",
   "type": "module",
   "scripts": {
-    "check:pids": "node scripts/check-pids.js"
+    "check:pids": "node scripts/check-pids.js",
+    "try:sim": "node scripts/try-simulator.js"
   },
   "author": "Manos Karapiperakis",
   "license": "MIT",
