@@ -10,7 +10,8 @@
     "check:pids": "node scripts/check-pids.js",
     "try:sim": "node scripts/try-simulator.js",
     "try:transport": "node scripts/try-transport.js",
-    "try:driver": "node scripts/try-driver.js"
+    "try:driver": "node scripts/try-driver.js",
+    "build:exe": "node scripts/build-exe.js"
   },
   "author": "Manos Karapiperakis",
   "license": "MIT",
@@ -24,5 +25,9 @@
   },
   "bin": {
     "obd-mcp": "src/index.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "postject": "^1.0.0-alpha.6"
   }
 }
