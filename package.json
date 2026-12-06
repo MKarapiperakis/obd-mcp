@@ -6,11 +6,15 @@
   "type": "module",
   "scripts": {
     "check:pids": "node scripts/check-pids.js",
-    "try:sim": "node scripts/try-simulator.js"
+    "try:sim": "node scripts/try-simulator.js",
+    "try:transport": "node scripts/try-transport.js"
   },
   "author": "Manos Karapiperakis",
   "license": "MIT",
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "serialport": "^13.0.0"
   }
 }
