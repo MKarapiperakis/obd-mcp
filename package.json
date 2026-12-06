@@ -7,7 +7,8 @@
   "scripts": {
     "check:pids": "node scripts/check-pids.js",
     "try:sim": "node scripts/try-simulator.js",
-    "try:transport": "node scripts/try-transport.js"
+    "try:transport": "node scripts/try-transport.js",
+    "try:driver": "node scripts/try-driver.js"
   },
   "author": "Manos Karapiperakis",
   "license": "MIT",
