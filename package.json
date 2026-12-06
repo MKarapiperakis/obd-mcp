@@ -5,6 +5,8 @@
   "main": "src/index.js",
   "type": "module",
   "scripts": {
+    "start": "node src/index.js",
+    "test": "node test/smoke.js",
     "check:pids": "node scripts/check-pids.js",
     "try:sim": "node scripts/try-simulator.js",
     "try:transport": "node scripts/try-transport.js",
@@ -16,6 +18,11 @@
     "node": ">=20"
   },
   "dependencies": {
-    "serialport": "^13.0.0"
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "serialport": "^13.0.0",
+    "zod": "^4.6.7"
+  },
+  "bin": {
+    "obd-mcp": "src/index.js"
   }
 }

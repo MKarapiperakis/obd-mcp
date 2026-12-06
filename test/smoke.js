@@ -1,0 +1,127 @@
+// =====================================================================================
+// smoke.js: end-to-end test. Starts the MCP server the same way Claude does and calls
+// every tool against the simulator, checking the important results.
+//
+//   npm test                              -> tests the source (node src/index.js)
+//   node test/smoke.js dist/obd-mcp.exe   -> tests the built executable (step 7)
+//
+// "Smoke test" = turn it on and see if smoke comes out. It doesn't test every detail;
+// it proves all the layers work together:
+//
+//   this test (acting as Claude)
+//     -> index.js (MCP tools, step 5)
+//       -> elm327.js (driver, step 4)
+//         -> transports.js (simulator transport, step 3)
+//           -> simulator.js (fake car, step 2)
+//         <- pids.js decodes the replies (step 1)
+//
+// No car or adapter is needed. Exit code 0 = passed, 1 = something failed (that's what
+// CI systems and `npm test` look at).
+// =====================================================================================
+
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import os from 'node:os';
+import path from 'node:path';
+
+// Optional first argument: path to a built executable. Without it, run the source.
+const exe = process.argv[2];
+
+// Start the server as a child process and talk MCP over its stdin/stdout, which is
+// exactly what Claude Desktop / Claude Code do.
+const transport = new StdioClientTransport({
+  command: exe ? path.resolve(exe) : process.execPath, // process.execPath = the node.exe running this test
+  args: exe ? [] : ['src/index.js'],
+  env: {
+    ...process.env,
+    // Write test logs to the temp folder, not your real ~/obd-mcp-logs.
+    OBD_MCP_LOG_DIR: path.join(os.tmpdir(), 'obd-mcp-test-logs'),
+    OBD_TARGET: '', // ignore any auto-connect setting you might have; the test connects itself
+  },
+});
+const client = new Client({ name: 'smoke-test', version: '1' });
+await client.connect(transport);
+
+let failures = 0;
+
+// Record a failed check without stopping, so one run shows every problem at once.
+function check(ok, message) {
+  if (!ok) {
+    failures++;
+    console.log(`   FAIL: ${message}`);
+  }
+}
+
+// Call a tool, print its result, and check that it succeeded (or failed, if we expect it to).
+// Returns the parsed JSON so the caller can check the content.
+async function call(name, args = {}, { expectError = false } = {}) {
+  let result;
+  try {
+    result = await client.callTool({ name, arguments: args });
+  } catch (e) {
+    // Input-validation failures (wrong arguments) can arrive as an exception instead of a
+    // result with isError, depending on the SDK version. Treat both the same way.
+    result = { isError: true, content: [{ type: 'text', text: e.message }] };
+  }
+  const text = result.content[0].text;
+  console.log(`\n== ${name} ${JSON.stringify(args)}${result.isError ? ' (error)' : ''}\n${text}`);
+  check(!!result.isError === expectError,
+    expectError ? `${name} should have failed` : `${name} failed unexpectedly`);
+  try { return JSON.parse(text); } catch { return null; } // error messages are plain text
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---- 1. The server lists all its tools ----------------------------------------------
+const { tools } = await client.listTools();
+console.log('tools:', tools.map((t) => t.name).join(', '));
+check(tools.length === 12, `expected 12 tools, got ${tools.length}`);
+
+// ---- 2. Reading before connecting must fail with a helpful message --------------------
+await call('read_live_data', {}, { expectError: true });
+
+// ---- 3. Connect to the simulator ---------------------------------------------------
+const conn = await call('connect', { target: 'sim' });
+check(conn?.adapter?.includes('ELM327'), 'adapter version missing');
+
+// ---- 4. Live data -------------------------------------------------------------------
+const live = await call('read_live_data');
+const rpm = live?.data?.rpm?.value;
+check(rpm > 600 && rpm < 1000, `idle rpm should be 600-1000, got ${rpm}`);
+
+// oil_temp isn't supported by the simulator: it must come back as null with a note,
+// not as an error, so Claude can say "your car doesn't report that".
+const some = await call('read_live_data', { sensors: ['rpm', 'oil_temp'] });
+check(some?.data?.oil_temp?.value === null, 'oil_temp should be null (unsupported)');
+
+// ---- 5. Fault codes and vehicle info -------------------------------------------------
+const dtcs = await call('read_fault_codes');
+check(dtcs?.codes?.includes('P0171'), 'expected the simulator\'s P0171 code');
+
+const info = await call('read_vehicle_info');
+check(info?.vin?.length === 17, 'VIN should be 17 characters');
+
+// ---- 6. Drive logging: record ~2.5 s at 0.5 s intervals, then summarise -----------
+await call('start_logging', { interval_seconds: 0.5 });
+await sleep(2600);
+const log = await call('stop_logging');
+check(log?.samples >= 3, `expected at least 3 samples, got ${log?.samples}`);
+check(log?.stats?.rpm?.min > 0, 'log summary should include rpm stats');
+
+await call('analyse_log'); // reads the same log back from disk
+
+// ---- 7. Clearing codes: the safeguard, then the real thing --------------------------
+// Without confirm: true, the call must be rejected before it reaches the car.
+await call('clear_fault_codes', {}, { expectError: true });
+const cleared = await call('clear_fault_codes', { confirm: true });
+check(cleared?.cleared === true, 'clear should report success');
+const after = await call('read_fault_codes');
+check(after?.count === 0, 'no codes should remain after clearing');
+
+// ---- 8. Disconnect ------------------------------------------------------------------
+await call('disconnect');
+await client.close(); // also stops the server process
+
+// ---- Result -------------------------------------------------------------------------
+console.log(failures ? `\n${failures} check(s) FAILED` : '\nall checks passed');
+process.exitCode = failures ? 1 : 0;
