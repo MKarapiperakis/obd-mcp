@@ -11,12 +11,16 @@
 //   Claude app  --stdin-->  this server   "call tool read_fault_codes with {}"
 //   Claude app  <--stdout-- this server   "{ count: 1, codes: ['P0171'] }"
 //
-// Our job here is only to declare TOOLS. Each tool has:
+// Our job here is mainly to declare TOOLS. Each tool has:
 //   - a name           e.g. "read_fault_codes"
 //   - a description    plain English. Claude reads it to decide WHEN to call the tool,
 //                      so it matters as much as the code.
 //   - an inputSchema   which arguments it takes, checked by zod before our code runs
 //   - a handler        the function that does the work (using the driver from step 4)
+//
+// The server also offers PROMPTS: ready-made workflows the user can pick, such as
+// "Why is the check-engine light on?". They live in prompts.js and are registered at the
+// bottom of this file.
 //
 // Because stdout carries the MCP messages, never console.log() in this file: it would
 // corrupt the conversation. Use console.error(), which goes to stderr (the app's log).
@@ -33,6 +37,7 @@ import { z } from 'zod';
 import { Elm327 } from './elm327.js';
 import { listSerialPorts } from './transports.js';
 import { PIDS, DEFAULT_SNAPSHOT } from './pids.js';
+import { registerPrompts } from './prompts.js';
 
 // One driver for the whole server: there's one adapter, and every tool shares it.
 const elm = new Elm327();
@@ -142,10 +147,21 @@ server.registerTool('read_live_data', {
 // The description tells Claude to explain the codes. The server only returns "P0171";
 // the meaning comes from Claude's own knowledge.
 server.registerTool('read_fault_codes', {
-  description: 'Read stored diagnostic trouble codes (DTCs, e.g. P0171). Explain each code to the user in plain language.',
+  description: 'Read stored diagnostic trouble codes (DTCs, e.g. P0171). Explain each code to the user in plain language. To know whether the check-engine light is on, use read_readiness.',
 }, guard(async () => {
   const codes = await elm.readDtcs();
   return json({ count: codes.length, codes });
+}));
+
+// Mode 01 PID 01: check-engine light, code count and readiness monitors (self-tests).
+// Answers "is the light on?", "will it pass an emissions inspection?" and, for a used
+// car, "were the codes cleared recently?" (everything incomplete = recently cleared).
+server.registerTool('read_readiness', {
+  description: 'Read whether the check-engine light (MIL) is on, how many codes are stored, and the emissions readiness monitors: self-tests the car runs while driving. Incomplete monitors mean the codes were cleared or the battery was disconnected recently; most emissions inspections reject a car with more than one incomplete.',
+}, guard(async () => {
+  const status = await elm.readMonitorStatus();
+  if (!status) throw new Error('The car did not answer the readiness request (mode 01 PID 01).');
+  return json(status);
 }));
 
 // The only tool that changes anything in the car, so it has two safety nets:
@@ -280,6 +296,9 @@ if (process.env.OBD_TARGET) {
   elm.connect(process.env.OBD_TARGET, Number(process.env.OBD_BAUD) || undefined)
     .catch((e) => console.error(`[obd-mcp] auto-connect failed: ${e.message}`));
 }
+
+// The ready-made workflows from prompts.js (check_engine, health_check...).
+registerPrompts(server);
 
 // Start listening for MCP messages on stdin. From here on the Claude app is in charge.
 server.connect(new StdioServerTransport()).then(() => console.error('[obd-mcp] ready on stdio'));

@@ -15,6 +15,7 @@
 // - starts cold (25 °C) and warms up to 90 °C over about 2 minutes
 // - has small random wobbles so live readings change between requests
 // - has one stored fault code, P0171 ("system too lean"), and fuel trims that match it
+// - has finished all its self-tests except one (readiness monitors, PID 01)
 //
 // Encoding is the reverse of pids.js: there we turn bytes into values (decode),
 // here we turn values into bytes (encode). If pids.js says  value = A - 40,
@@ -40,6 +41,14 @@ export class Simulator {
     // Stored fault codes, as raw byte pairs (the same format the car sends).
     // [0x01, 0x71] decodes to P0171; see decodeDtcBytes in pids.js.
     this.dtcs = [[0x01, 0x71]];
+
+    // Self-test results since the codes were last cleared (PID 01, see decodeMonitorStatus
+    // in pids.js). This car has finished every test except the evaporative system.
+    // Clearing codes (mode 04) resets all of them to "incomplete", like a real car.
+    this.monitorsReset = false;
+
+    // Kilometres driven since the codes were last cleared (PID 31). Also reset by mode 04.
+    this.kmSinceClear = 4210;
   }
 
   // -----------------------------------------------------------------------------------
@@ -101,6 +110,8 @@ export class Simulator {
     // Reply: "44" (0x40 + 4) means done.
     if (cmd === '04') {
       this.dtcs = [];
+      this.monitorsReset = true;
+      this.kmSinceClear = 0;
       return '44';
     }
 
@@ -122,6 +133,17 @@ export class Simulator {
         // PID 00 is special: a 32-bit "which PIDs do I support" bitmap. Real software
         // uses it to skip unsupported PIDs. Ours is approximate and nothing reads it yet.
         '00': [0xbe, 0x3f, 0xb8, 0x13],
+        // PID 01: four bytes of flags (see decodeMonitorStatus in pids.js).
+        //   A: 0x80 = check-engine light on, + number of codes in the low 7 bits
+        //   B: 0x07 = petrol, 3 common monitors available; 0x70 adds "all 3 incomplete"
+        //   C: 0xE5 = catalyst, evap, O2 sensor, O2 heater, EGR available
+        //   D: which of those are incomplete: only evap (0x04), or all (0xE5) after a clear
+        '01': [
+          (this.dtcs.length ? 0x80 : 0) | this.dtcs.length,
+          this.monitorsReset ? 0x77 : 0x07,
+          0xe5,
+          this.monitorsReset ? 0xe5 : 0x04,
+        ],
         '04': [Math.round((s.load * 255) / 100)],         // pids.js: A*100/255
         '05': [Math.round(s.coolant + 40)],                // pids.js: A - 40
         '06': [Math.round((s.stft * 128) / 100 + 128)],   // pids.js: (A-128)*100/128
@@ -133,6 +155,7 @@ export class Simulator {
         '11': [Math.round((s.throttle * 255) / 100)],
         '1F': twoBytes(s.runtime),                         // pids.js: 256A+B
         '2F': [Math.round((s.fuel * 255) / 100)],
+        '31': twoBytes(this.kmSinceClear),                 // pids.js: 256A+B
         '42': twoBytes(Math.round(s.voltage * 1000)),     // pids.js: (256A+B)/1000
       }[pid];
 

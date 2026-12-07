@@ -1,1 +1,234 @@
 # obd-mcp
+
+An MCP server that lets Claude read your car's sensors and fault codes through a cheap ELM327 OBD-II adapter. Ask in plain language ("is my coolant temperature normal?", "why is the check-engine light on?") and Claude calls the right tools, reads the car, and explains the result.
+
+Use it in three ways, all at the same time:
+
+- **Ask anything in your own words**: "my car shakes at idle, what could it be?"
+- **Pick a ready-made workflow** for the common cases: `/obd:check-engine`, `/obd:health-check`, `/obd:used-car-check`... (see [Workflows](#ready-made-workflows))
+- **Hand a hard case to the `mechanic` agent**, which takes several rounds of readings and returns a diagnosis
+
+It's read-only by design. The only thing it can change is clearing fault codes, and that tool refuses to run without explicit confirmation.
+
+For a full technical walkthrough (architecture, protocols, byte-level decoding, message traces and diagrams), see the Word document [`docs/obd-mcp-technical-guide.docx`](docs/obd-mcp-technical-guide.docx).
+
+```
+You ──► Claude ──MCP (stdio)──► obd-mcp ──serial / WiFi──► ELM327 adapter ──OBD-II──► car ECU
+```
+
+## What you need
+
+- **Node.js 20 or newer** to run from source or build. Check with `node --version`.
+- **An ELM327 adapter** for a real car (not needed to try it, there's a built-in simulator):
+  - **USB or Bluetooth Classic**: appears as a serial port (`COM5` on Windows, `/dev/rfcomm0` on Linux, `/dev/tty.OBDII` on macOS)
+  - **WiFi**: usually reachable at `tcp://192.168.0.10:35000` once you join the adapter's WiFi network
+  - BLE-only adapters (some iPhone-focused models) are **not** supported
+- **Ignition ON** (or the engine running) when reading a real car
+
+## Quick start (no car needed)
+
+```bash
+git clone https://github.com/MKarapiperakis/obd-mcp.git
+cd obd-mcp
+npm install
+npm test
+```
+
+`npm test` starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results. It should end with `all checks passed`.
+
+The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean) and one unfinished readiness self-test, so every feature can be tried at a desk.
+
+## Connect it to Claude
+
+### Claude Code: install as a plugin (recommended)
+
+The repository is also a Claude Code plugin. One command installs the MCP server together with the workflow commands, the diagnostics skill and the mechanic agent:
+
+```
+/plugin install obd --marketplace MKarapiperakis/obd-mcp
+```
+
+(On Claude Code versions before 2.1.275: `/plugin marketplace add MKarapiperakis/obd-mcp`, then `/plugin install obd@obd-mcp`.)
+
+Claude Code asks for the optional **Adapter** setting (`COM5`, `tcp://192.168.0.10:35000`, `sim`...). Leave it empty and Claude will find the adapter and ask you when needed. Change it later with `claude plugin configure obd`.
+
+The first start installs the server's dependencies (`npm install`, about 20 seconds). If Claude Code reports that the obd server failed to start, run `npm install` once in the plugin folder and restart.
+
+To try the plugin from a local clone without installing it: `claude --plugin-dir /path/to/obd-mcp`.
+
+### Claude Code: server only
+
+```bash
+claude mcp add obd -e OBD_TARGET=sim -- node /full/path/to/obd-mcp/src/index.js
+```
+
+On Windows, for example:
+
+```powershell
+claude mcp add obd -e OBD_TARGET=sim -- node C:\Users\you\Desktop\obd-mcp\src\index.js
+```
+
+This adds the tools and the server's workflow prompts (as `/mcp__obd__check_engine` etc.), without the plugin's skill and agent. Start a new Claude Code session and ask *"any fault codes on my car?"*. Replace `sim` with your adapter (`COM5`, `tcp://192.168.0.10:35000`) when you're ready for the real thing. Remove it again with `claude mcp remove obd`.
+
+### Claude Desktop
+
+Open **Settings → Developer → Edit Config** and add the server to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "obd": {
+      "command": "node",
+      "args": ["C:\\Users\\you\\Desktop\\obd-mcp\\src\\index.js"],
+      "env": { "OBD_TARGET": "sim" }
+    }
+  }
+}
+```
+
+Restart Claude Desktop. The tools appear under the tools icon in the chat box, and the ready-made workflows under the **+** menu → **obd**.
+
+`OBD_TARGET` is optional. Without it, Claude calls the `connect` tool itself when needed (you can tell it "connect to COM5").
+
+## Ready-made workflows
+
+Common diagnostic tasks, each a fixed sequence of readings plus what "normal" looks like. Free-text questions work just as well; these make the common cases quick and complete.
+
+| Claude Code plugin | Server prompt (Claude Desktop **+** menu, or `/mcp__obd__<name>`) | What it does |
+|---|---|---|
+| `/obd:check-engine [symptoms]` | `check_engine` | Reads the codes and the live data that confirm or rule out the usual causes; ranks causes, urgency, next steps |
+| `/obd:health-check` | `health_check` | Codes, readiness, all sensors and battery in one table with OK / watch / problem |
+| `/obd:battery-check` | `battery_check` | Battery voltage engine off vs running: weak battery or charging fault |
+| `/obd:warm-up-test [minutes]` | `warm_up_test` | Logs coolant while warming up: thermostat stuck open, overheating |
+| `/obd:fuel-trims [symptoms]` | `fuel_trims` | Lean / rich analysis from fuel trims and air flow |
+| `/obd:drive-log [what to look for]` | `drive_log` | Records a drive, analyses it once you're parked |
+| `/obd:clear-codes` | `clear_codes` | Records the codes, explains what clearing resets, asks for confirmation, clears and verifies |
+| `/obd:used-car-check [context]` | `used_car_check` | VIN, codes, readiness and distance since codes were cleared: spots recently hidden faults |
+| `/obd:emissions-ready [country]` | `emissions_ready` | Would it pass an OBD/emissions inspection now, and how to get the monitors ready |
+
+Text after a command is passed along, so `/obd:check-engine rough idle when cold` combines the workflow with your own description.
+
+The plugin also contains:
+- **`obd-diagnostics` skill**: the diagnostic method, normal ranges, fault-code families and safety rules. Claude loads it automatically whenever you ask about your car in your own words, so free-text questions follow the same method.
+- **`mechanic` agent**: for complex cases (intermittent faults, several codes, symptoms without codes). Ask *"use the mechanic agent to find out why my car hesitates"*.
+
+## Using a real car
+
+1. Plug the adapter into the OBD-II port (under the dashboard, usually near the steering column) and turn the ignition ON.
+2. Find the adapter:
+   - **USB**: run `npm run try:transport` and look at the serial ports list for the new one.
+   - **Bluetooth (Windows)**: pair it in Settings (PIN is usually `1234` or `0000`), then open Device Manager → Ports (COM & LPT) and use the **outgoing** COM port.
+   - **Bluetooth (Linux)**: `sudo rfcomm bind 0 <adapter-MAC>`, then use `/dev/rfcomm0`.
+   - **WiFi**: join the adapter's WiFi network, then use `tcp://192.168.0.10:35000`.
+3. Check it works before involving Claude:
+
+   ```bash
+   npm run try:driver -- COM5
+   ```
+
+   This connects, reads a few sensors, the fault codes and the VIN, and prints the results. It never clears codes on a real car.
+4. Set `OBD_TARGET` to the same value in your Claude config.
+
+## Build a single executable (optional)
+
+To run the server on a machine without Node.js, package it into one file:
+
+```bash
+npm run build:exe                      # -> dist/obd-mcp.exe (Windows) or dist/obd-mcp
+node test/smoke.js dist/obd-mcp.exe    # run the same test against the built file
+```
+
+Then point Claude at the executable instead of `node`:
+
+```json
+{ "mcpServers": { "obd": { "command": "C:\\Tools\\obd-mcp.exe", "env": { "OBD_TARGET": "COM5" } } } }
+```
+
+Notes:
+- **Build on the OS you'll run it on.** A Windows build gives a Windows `.exe` only.
+- The `warning: The signature seems corrupted!` message during the build is expected. Windows SmartScreen may warn the first time you run the exe, because it isn't code-signed.
+- The serial-port driver is embedded in the exe and extracted to your temp folder on first run.
+
+## npm scripts
+
+| Command | What it does |
+|---|---|
+| `npm start` | Run the MCP server on stdio (normally Claude starts it for you) |
+| `npm test` | End-to-end test of every tool against the simulator |
+| `npm run build:exe` | Build `dist/obd-mcp(.exe)` |
+| `npm run check:pids` | Check the byte-to-value formulas against hand-worked examples |
+| `npm run try:sim` | Talk to the simulator directly and see raw vs decoded replies |
+| `npm run try:transport -- <target>` | Send raw commands to an adapter and print exactly what comes back |
+| `npm run try:driver -- <target>` | Use the driver: sensors, fault codes, VIN, battery voltage |
+
+`<target>` is `sim` (the default), a serial port such as `COM5`, or `tcp://host:port`.
+
+## Environment variables
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OBD_TARGET` | none | Connect automatically on start: `sim`, `COM5`, `/dev/rfcomm0`, `tcp://192.168.0.10:35000` |
+| `OBD_BAUD` | `38400` | Serial speed. Try `9600` or `115200` if connecting times out |
+| `OBD_MCP_LOG_DIR` | `~/obd-mcp-logs` | Where drive logs (`.jsonl`) are saved |
+
+## Tools Claude can use
+
+| Tool | What it does |
+|---|---|
+| `list_adapters` | Lists serial ports, plus connection hints for WiFi and Bluetooth |
+| `connect` / `disconnect` / `get_status` | Manage the adapter connection |
+| `list_sensors` | The sensor names this server can decode |
+| `read_live_data` | Current values: rpm, speed, temperatures, load, fuel trims, voltage, fuel level (or the sensors you name) |
+| `read_fault_codes` | Stored trouble codes such as `P0171`. Claude explains what they mean |
+| `read_readiness` | Check-engine light on/off, code count, and emissions readiness monitors (self-tests) |
+| `clear_fault_codes` | Clears codes and the check-engine light. Requires `confirm: true`; also resets readiness monitors |
+| `read_vehicle_info` | VIN and battery voltage |
+| `start_logging` / `stop_logging` | Record a drive to a JSONL file and get min/max/average per sensor |
+| `analyse_log` | Summarise a saved log (the most recent by default) |
+
+## Project layout
+
+```
+src/pids.js          OBD-II formulas: raw bytes -> values, and fault-code decoding
+src/simulator.js     fake ELM327 + idling engine with a P0171 code
+src/transports.js    byte connections: serial (USB/Bluetooth), TCP (WiFi), simulator
+src/elm327.js        adapter driver: command queue, setup, reply parsing
+src/index.js         MCP server and tool definitions
+src/prompts.js       ready-made workflows offered as MCP prompts
+test/smoke.js        end-to-end test through a real MCP client
+scripts/build-exe.js single-executable build
+scripts/plugin-start.js  starts the server for the Claude Code plugin (installs dependencies on first run)
+scripts/try-*.js     small scripts for exploring each layer
+.claude-plugin/      Claude Code plugin and marketplace manifests
+commands/            the /obd:* workflow commands (same workflows as src/prompts.js)
+skills/              obd-diagnostics skill: method, normal ranges, safety rules
+agents/              mechanic agent
+docs/                technical guide (Word document)
+```
+
+## Adding a workflow
+
+Add an entry to `PROMPTS` in `src/prompts.js` (for every MCP client) and a matching `commands/<name>.md` (for the Claude Code plugin), then update the prompt count in `test/smoke.js`. Check the plugin with `claude plugin validate .`.
+
+## Adding a sensor
+
+Add an entry to `PIDS` in `src/pids.js` with the formula from the [OBD-II PID list](https://en.wikipedia.org/wiki/OBD-II_PIDs). To test it without a car, add a matching line in `src/simulator.js` that encodes a value the opposite way. Not every car supports every PID; unsupported ones come back as `null` with a note.
+
+## Troubleshooting
+
+| Problem | Try |
+|---|---|
+| `Timeout waiting for reply to ATZ` | Wrong port or wrong baud rate. Try `OBD_BAUD=9600` or `115200` |
+| Connects, but every value is `null` | Turn the ignition ON. Some older or non-EU cars use protocols cheap clones handle poorly |
+| First reading is very slow | Normal: the adapter is detecting the car's protocol, which can take 10+ seconds on clones |
+| `ECONNREFUSED` / timeout on `tcp://` | Make sure your computer is on the adapter's WiFi network |
+| Port is busy | Close other OBD apps (Torque, OBD Auto Doctor...) that hold the port open |
+| Tools don't appear in Claude | Check the path in the config, then fully restart the app. Claude Desktop logs are under Settings → Developer |
+
+## Safety
+
+Don't use this while driving. Start a log, drive, and review it once you're parked. The server never writes to the car beyond the standard "clear fault codes" request, and Claude only sees what the car reports over standard OBD-II: treat its diagnosis as a well-informed starting point, not a replacement for a mechanic on safety-critical problems.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

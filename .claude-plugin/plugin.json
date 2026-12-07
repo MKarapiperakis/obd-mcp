@@ -1,0 +1,26 @@
+{
+  "name": "obd",
+  "version": "0.1.0",
+  "description": "Read your car's fault codes, live sensors and readiness monitors through an ELM327 OBD-II adapter. Adds the obd MCP server, /obd:* diagnostic commands, a diagnostics skill and a mechanic agent.",
+  "author": { "name": "Manos Karapiperakis" },
+  "homepage": "https://github.com/MKarapiperakis/obd-mcp",
+  "repository": "https://github.com/MKarapiperakis/obd-mcp",
+  "license": "MIT",
+  "keywords": ["obd", "obd2", "elm327", "car", "diagnostics", "mcp"],
+  "userConfig": {
+    "target": {
+      "type": "string",
+      "title": "Adapter",
+      "description": "Where your ELM327 adapter is: COM5, /dev/rfcomm0, tcp://192.168.0.10:35000, or sim for the simulator. Leave empty to have Claude ask and connect when needed.",
+      "required": false,
+      "default": ""
+    }
+  },
+  "mcpServers": {
+    "obd": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/plugin-start.js"],
+      "env": { "OBD_TARGET": "${user_config.target}" }
+    }
+  }
+}

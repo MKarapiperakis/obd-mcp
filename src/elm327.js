@@ -21,7 +21,7 @@
 // =====================================================================================
 
 import { openTransport } from './transports.js';
-import { PIDS, PID_BY_NAME, decodeDtcBytes } from './pids.js';
+import { PIDS, PID_BY_NAME, decodeDtcBytes, decodeMonitorStatus } from './pids.js';
 
 export class Elm327 {
   constructor() {
@@ -264,5 +264,20 @@ export class Elm327 {
   // Works even when the car's ECU doesn't answer, e.g. "12.4V".
   async batteryVoltage() {
     return this.send('ATRV');
+  }
+
+  // -----------------------------------------------------------------------------------
+  // Mode 01 PID 01: check-engine light, code count and readiness monitors.
+  // Same request/reply shape as readPid ("0101" -> "41 01 A B C D"), but the 4 bytes are
+  // flags, so they go to decodeMonitorStatus instead of a formula.
+  // Returns null if the car doesn't answer (very old or non-standard cars).
+  // -----------------------------------------------------------------------------------
+  async readMonitorStatus() {
+    const reply = await this.send('0101');
+    for (const line of reply.split('\n')) {
+      const b = Elm327.#bytes(line);
+      if (b[0] === 0x41 && b[1] === 0x01 && b.length >= 6) return decodeMonitorStatus(b.slice(2, 6));
+    }
+    return null;
   }
 }

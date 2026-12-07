@@ -1,0 +1,9 @@
+---
+description: Clear fault codes safely — record them, explain what clearing resets, confirm, clear, verify
+---
+I'd like to clear my fault codes. Follow this order exactly.
+
+1. Make sure the adapter is connected (`get_status`, then `connect` if needed).
+2. Call `read_fault_codes` and `read_readiness`; list each code with a one-line meaning so there's a record.
+3. Explain before doing anything: clearing turns off the light but doesn't fix the cause; the code returns if the fault is still there; readiness monitors reset to incomplete, so the car may fail an emissions inspection until it's been driven (often 50–150 km of mixed driving). Engine OFF, ignition ON.
+4. Ask me to confirm. Only after I say yes, call `clear_fault_codes` with `confirm: true`, then `read_fault_codes` and `read_readiness` again to verify.

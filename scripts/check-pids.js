@@ -1,7 +1,7 @@
 // Step 1 check: feed example bytes into the decoders and compare with values worked out by hand.
 // Run with: npm run check:pids
 // This is a temporary sanity check. Step 6 replaces it with a full end-to-end test.
-import { PIDS, PID_BY_NAME, decodeDtcBytes } from '../src/pids.js';
+import { PIDS, PID_BY_NAME, decodeDtcBytes, decodeMonitorStatus } from '../src/pids.js';
 
 // [PID, data bytes the car would send, the value we expect]
 const cases = [
@@ -27,6 +27,13 @@ console.log('lookup rpm ->', PID_BY_NAME.rpm);
 const dtcs = decodeDtcBytes([0x01, 0x71, 0x03, 0x00, 0x00, 0x00]);
 console.log('DTCs:', dtcs);
 if (dtcs.join() !== 'P0171,P0300') failed++;
+
+// Readiness monitors (PID 01): 81 = light on + 1 code; 07 = petrol, 3 common monitors
+// available and complete; E5 = 5 petrol monitors available; 04 = evaporative incomplete.
+const ready = decodeMonitorStatus([0x81, 0x07, 0xe5, 0x04]);
+console.log('monitors:', ready);
+if (!ready.mil_on || ready.dtc_count !== 1 || ready.engine !== 'petrol'
+  || ready.monitors.length !== 8 || ready.incomplete.join() !== 'evaporative_system') failed++;
 
 if (failed) {
   console.error(`${failed} check(s) failed`);

@@ -1,0 +1,14 @@
+{
+  "name": "obd-mcp",
+  "description": "Car diagnostics for Claude through an ELM327 OBD-II adapter.",
+  "owner": {
+    "name": "Manos Karapiperakis"
+  },
+  "plugins": [
+    {
+      "name": "obd",
+      "source": "./",
+      "description": "Car diagnostics through an ELM327 OBD-II adapter: MCP server, /obd:* commands, diagnostics skill and mechanic agent."
+    }
+  ]
+}

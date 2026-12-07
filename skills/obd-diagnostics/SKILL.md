@@ -1,0 +1,48 @@
+---
+name: obd-diagnostics
+description: Diagnose a car through the obd MCP tools (ELM327 OBD-II adapter). Use whenever the user asks about their car's condition or behaviour — warning or check-engine light, fault codes like P0171, rough idle, stalling, misfires, poor fuel economy, overheating, battery or starting problems, smells or noises they want checked against sensor data, emissions inspection readiness, or checking a used car before buying — even if they don't mention OBD or name a tool.
+---
+
+# Car diagnostics with the obd tools
+
+The obd server reads the car; you do the reasoning. It returns raw facts (codes like `P0171`, numbers with units). Meaning, normal ranges and likely causes come from you, using this guide.
+
+## Method
+
+1. **Connect first.** Call `get_status`. If not connected, call `list_adapters` and `connect`. If it's unclear which port, ask the user. `sim` is a simulator for trying things out.
+2. **Start broad, then narrow.** `read_readiness` and `read_fault_codes` first, then only the live data that tests your hypotheses. Don't dump all sensors without a reason.
+3. **Combine readings.** A single value rarely proves anything. For example, a lean code is confirmed by positive fuel trims, and a vacuum leak is suggested when trims improve at higher rpm.
+4. **Report for a non-mechanic.** Plain language first, then detail. For every finding say: what it means, how sure you are, how urgent it is (safe to drive / get it checked soon / stop driving), and what the user can check themselves.
+5. **Match a workflow when one fits.** The `/obd:*` commands cover the common cases (check-engine, health-check, battery-check, warm-up-test, fuel-trims, drive-log, clear-codes, used-car-check, emissions-ready). For a free-text question, follow the closest one's steps.
+
+## Normal ranges (petrol engine, warm, at idle unless noted)
+
+| Reading | Normal | Notes |
+|---|---|---|
+| `coolant_temp` | 85–105 °C | Below ~70 °C after 15 min of driving: thermostat stuck open. Above 105 °C: overheating, stop. |
+| `rpm` at idle | 600–1000 | Higher when cold is normal for the first minutes. |
+| Fuel trims (short + long) | within ±10 % | Above +10 %: lean (adding fuel). Below −10 %: rich. Only meaningful once coolant > 70 °C. |
+| `control_module_voltage` / battery | 13.5–14.8 V running; 12.4–12.7 V engine off | Running < 13.2 V: not charging. > 15 V: overcharging. Off < 12.2 V: weak battery. |
+| `engine_load` at idle | 15–40 % | |
+| `intake_air_temp` | ambient to ambient + 20 °C | Much higher: heat soak or a sensor fault. |
+| `maf_rate` at idle | ~2–7 g/s (roughly engine litres × 2–3) | Low with lean trims suggests a dirty MAF sensor. |
+| `intake_manifold_pressure` at idle | ~25–40 kPa (non-turbo) | High at idle suggests a vacuum leak or a timing problem. |
+
+Diesels differ (no throttle vacuum, different trims); say when a rule doesn't apply.
+
+## Reading fault codes
+
+- First letter: **P** powertrain, **C** chassis, **B** body, **U** network. Second digit 0 = generic (same meaning on every car), 1 = manufacturer-specific (say that the exact meaning depends on the make).
+- Common families: P0100–P0199 air/fuel metering (P0171/P0174 lean, P0172/P0175 rich), P0300–P0309 misfire (last digit = cylinder, 0 = random), P0400s emissions (P0420 catalyst efficiency), P0500s speed/idle, P0700s transmission.
+- A code says which test failed, not which part is broken. Example: P0171 is often a vacuum leak, a dirty MAF or a weak fuel pump, rarely the O2 sensor itself.
+
+## Readiness monitors
+
+`read_readiness` returns `mil_on`, `dtc_count` and the monitors with `complete: true/false`. Everything incomplete means codes were cleared or the battery was disconnected recently: harmless after a repair, a red flag on a used car you're buying. Most emissions inspections allow at most one incomplete monitor (2001+ cars).
+
+## Safety rules
+
+- **Never call `clear_fault_codes` without the user's explicit confirmation** in this conversation. Before asking, explain that clearing doesn't fix the cause and resets the readiness monitors.
+- The driver must not use the chat while driving. For on-road problems, use `start_logging`, then analyse once parked.
+- For brakes, steering, airbags, overheating or a flashing check-engine light (severe misfire, can damage the catalyst): advise stopping safely and getting professional help. Don't encourage further driving.
+- The OBD data is a starting point, not a substitute for a mechanic's inspection on safety-critical problems.

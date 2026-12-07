@@ -1,0 +1,194 @@
+// =====================================================================================
+// prompts.js: ready-made diagnostic workflows, offered to Claude as MCP "prompts".
+//
+// Tools (index.js) are things Claude can DO. Prompts are things the USER can pick: a
+// named task with a few optional arguments, which the Claude app turns into a message
+// for Claude. They show up as:
+//   - Claude Code:     slash commands, e.g.  /mcp__obd__check_engine
+//   - Claude Desktop:  the "+" menu in the chat box, under the obd server
+//
+// Each prompt is just a well-written request: which tools to call in which order, what
+// "normal" looks like, and how to report. Claude still does the reasoning; the prompt
+// makes the common cases consistent and complete. Free-text questions keep working
+// exactly as before; prompts are shortcuts, not the only way in.
+//
+// Prompt arguments are always text (the MCP standard has no numbers here), so a value
+// like minutes arrives as "10" and is used inside the message as-is.
+//
+// The Claude Code plugin (commands/ folder) offers the same workflows as /obd:<name>.
+// If you change a workflow here, update the matching commands/<name>.md too
+// (same name with hyphens: check_engine -> commands/check-engine.md).
+// =====================================================================================
+
+import { z } from 'zod';
+
+// Shared first step of every workflow. Claude checks the connection itself, so the
+// user doesn't have to remember to say "connect first".
+const CONNECT = (target) => target
+  ? `Connect to the adapter at "${target}" (call connect), unless get_status shows it is already connected.`
+  : 'Call get_status. If not connected, call list_adapters and connect to the adapter; if it is unclear which port to use, ask me.';
+
+// Shared closing rules.
+const RULES = [
+  'Never call clear_fault_codes unless I explicitly confirm it in this conversation.',
+  'Explain in plain language first, technical detail after. Say clearly what is normal, what is not, and how urgent it is (safe to drive / get it checked soon / stop driving).',
+  'If a reading is not supported by this car, say so and continue with the rest.',
+].map((r) => `- ${r}`).join('\n');
+
+// Optional arguments that several prompts share.
+const target = z.string().optional().describe('Adapter to connect to, e.g. COM5, tcp://192.168.0.10:35000 or sim. Leave empty if already connected.');
+const details = z.string().optional().describe('Anything you noticed, in your own words, e.g. "rough idle when cold"');
+
+// A small helper: build the one user message a prompt returns.
+const message = (text) => ({ messages: [{ role: 'user', content: { type: 'text', text } }] });
+
+// -------------------------------------------------------------------------------------
+// The workflows. Each entry: name, title (shown in menus), description, arguments, and
+// a function that turns the arguments into the request text.
+// -------------------------------------------------------------------------------------
+export const PROMPTS = [
+  {
+    name: 'check_engine',
+    title: 'Why is the check-engine light on?',
+    description: 'Read the fault codes, check the related live data, and explain the likely causes and what to do.',
+    args: { target, details },
+    text: (a) => `My check-engine light is on. Please diagnose it.${a.details ? `\nWhat I noticed: ${a.details}` : ''}
+
+1. ${CONNECT(a.target)}
+2. Call read_readiness (is the light really on, how many codes) and read_fault_codes.
+3. For each code, explain what it means for this kind of fault, then read the live data that confirms or rules out the usual causes (for example fuel trims, maf_rate and intake_air_temp for lean/rich codes; coolant_temp for thermostat codes; rpm and engine_load for misfires).
+4. Give the most likely causes in order, what I can check myself, and when to see a mechanic.
+
+${RULES}`,
+  },
+  {
+    name: 'health_check',
+    title: 'Full health check',
+    description: 'One-shot report: fault codes, readiness, every live sensor and battery, with anything abnormal flagged.',
+    args: { target },
+    text: (a) => `Give my car a full health check.
+
+1. ${CONNECT(a.target)}
+2. Call read_fault_codes, read_readiness, read_vehicle_info, and read_live_data with no sensors (the standard snapshot).
+3. Report as a table: reading, value, normal range, status (OK / watch / problem). Typical ranges for a warm engine at idle: coolant 85-105 °C, idle 600-1000 rpm, fuel trims within ±10 %, voltage 13.5-14.8 V running or 12.4-12.7 V engine off.
+4. End with a short summary: anything that needs attention, in order of importance.
+
+${RULES}`,
+  },
+  {
+    name: 'battery_check',
+    title: 'Battery and charging check',
+    description: 'Check battery voltage with the engine off and running, to tell a weak battery from a charging fault.',
+    args: { target },
+    text: (a) => `Check my battery and charging system.
+
+1. ${CONNECT(a.target)}
+2. Ask me whether the engine is running right now, then read read_vehicle_info (battery_voltage) and read_live_data with ["control_module_voltage", "rpm"].
+3. Interpret: engine off 12.6 V+ = full, 12.4 V = ~75 %, below 12.2 V = weak or discharged. Engine running 13.5-14.8 V = alternator charging; below 13.2 V = not charging enough; above 15 V = overcharging.
+4. If I've only given one state, ask me to start (or stop) the engine and read again so you can compare both.
+
+${RULES}`,
+  },
+  {
+    name: 'warm_up_test',
+    title: 'Engine warm-up test',
+    description: 'Log coolant temperature while the engine warms up, to spot a thermostat stuck open or overheating.',
+    args: {
+      target,
+      minutes: z.string().optional().describe('How long to record, in minutes (default 10)'),
+    },
+    text: (a) => `Test how my engine warms up. Start from a cold engine if possible.
+
+1. ${CONNECT(a.target)}
+2. Read coolant_temp now and tell me the starting temperature.
+3. Call start_logging with interval_seconds 5 and sensors ["coolant_temp", "rpm", "engine_load", "intake_air_temp"]. Tell me to let it idle (or drive gently) for ${a.minutes || '10'} minutes and to tell you when that time is up.
+4. When I come back, call stop_logging and interpret: a healthy engine reaches 80-90 °C in about 5-15 minutes and then holds steady. Stuck well below 80 °C = thermostat probably stuck open. Above 105 °C = overheating, stop and check the coolant.
+
+${RULES}`,
+  },
+  {
+    name: 'fuel_trims',
+    title: 'Fuel mixture (lean / rich) analysis',
+    description: 'Read fuel trims and air flow to judge whether the engine runs lean or rich, and why.',
+    args: { target, details },
+    text: (a) => `Analyse my engine's fuel mixture.${a.details ? `\nWhat I noticed: ${a.details}` : ''}
+
+1. ${CONNECT(a.target)}
+2. Call read_live_data with ["short_term_fuel_trim_b1", "long_term_fuel_trim_b1", "maf_rate", "rpm", "engine_load", "coolant_temp", "intake_manifold_pressure"], three times a few seconds apart, and call read_fault_codes.
+3. Interpret the combined trim (short + long): within ±10 % is normal; above +10 % = engine adding fuel (lean: vacuum leak, weak fuel pump, dirty MAF); below -10 % = removing fuel (rich: leaking injector, bad O2 sensor). Note that trims are only meaningful once coolant is above ~70 °C.
+4. If useful, ask me to hold the engine at about 2500 rpm and read again: a vacuum leak gets better at higher rpm, a fuel-delivery problem gets worse.
+
+${RULES}`,
+  },
+  {
+    name: 'drive_log',
+    title: 'Record and analyse a drive',
+    description: 'Start recording sensors, then analyse the drive afterwards for anything unusual.',
+    args: {
+      target,
+      minutes: z.string().optional().describe('Roughly how long you plan to drive, in minutes'),
+      details: z.string().optional().describe('What to look for, e.g. "hesitates when accelerating"'),
+    },
+    text: (a) => `I want to record a drive${a.minutes ? ` of about ${a.minutes} minutes` : ''} and have you analyse it.${a.details ? `\nWhat to look for: ${a.details}` : ''}
+
+1. ${CONNECT(a.target)}
+2. Call start_logging (interval_seconds 2; add relevant sensors from list_sensors if my description suggests some).
+3. Tell me to drive normally and NOT to use the chat while driving, and to come back here once parked.
+4. When I return, call stop_logging (or analyse_log if the session was restarted) and read_fault_codes. Point out peaks, drops and anything outside normal ranges, and relate them to what I described.
+
+${RULES}`,
+  },
+  {
+    name: 'clear_codes',
+    title: 'Clear fault codes (safely)',
+    description: 'Record the current codes first, explain what clearing resets, ask for confirmation, then clear and verify.',
+    args: { target },
+    text: (a) => `I'd like to clear my fault codes.
+
+1. ${CONNECT(a.target)}
+2. Call read_fault_codes and read_readiness, and list the codes with a one-line meaning each, so there is a record of them.
+3. Explain before doing anything: clearing turns off the light but does not fix the cause; the code will return if the fault is still there; readiness monitors reset to incomplete, so the car can fail an emissions inspection until it has been driven for a while (often 50-150 km of mixed driving). Engine should be OFF with ignition ON.
+4. Ask me to confirm. Only after I say yes, call clear_fault_codes with confirm: true, then read_fault_codes and read_readiness again to verify.
+
+${RULES}`,
+  },
+  {
+    name: 'used_car_check',
+    title: 'Used-car inspection',
+    description: 'Before buying: VIN, stored codes, readiness and distance since codes were cleared, to spot hidden problems.',
+    args: { target },
+    text: (a) => `I'm inspecting a used car before buying it. Look for problems and for signs that faults were hidden.
+
+1. ${CONNECT(a.target)}
+2. Call read_vehicle_info (VIN), read_fault_codes, read_readiness, and read_live_data with ["distance_since_codes_cleared", "distance_with_mil_on", "run_time_since_start", "coolant_temp", "rpm", "control_module_voltage", "short_term_fuel_trim_b1", "long_term_fuel_trim_b1"].
+3. Red flags to check: several readiness monitors incomplete, or distance_since_codes_cleared very low (under ~100 km), means the codes were cleared or the battery disconnected recently, possibly to hide a fault. Any distance_with_mil_on above 0 means it was driven with the light on.
+4. Decode what the VIN tells you (manufacturer, model year where possible) and ask me to compare it with the documents and the VIN plate on the car.
+5. Finish with a verdict: looks clean / ask the seller about X / walk away, with reasons.
+
+${RULES}`,
+  },
+  {
+    name: 'emissions_ready',
+    title: 'Ready for an emissions inspection?',
+    description: 'Check the check-engine light and readiness monitors to see whether the car would pass an emissions/OBD inspection.',
+    args: { target },
+    text: (a) => `Will my car pass an emissions (OBD) inspection right now?
+
+1. ${CONNECT(a.target)}
+2. Call read_readiness and read_fault_codes.
+3. Rules of thumb: the check-engine light must be off with no stored codes; most inspections accept at most one incomplete monitor for cars from 2001 on (often the evaporative system), and none or one for older ones. Rules vary by country, so say that I should check the local rules.
+4. For each incomplete monitor, explain what kind of driving completes it (for example a cold start followed by steady motorway driving; the evaporative system often needs a fuel level between 15 and 85 % and an overnight cool-down).
+5. Verdict: ready / not yet, and what to do.
+
+${RULES}`,
+  },
+];
+
+// Register every workflow with the MCP server. The SDK validates the arguments with zod
+// and calls our function, which returns the message the Claude app sends to Claude.
+export function registerPrompts(server) {
+  for (const p of PROMPTS) {
+    server.registerPrompt(p.name, { title: p.title, description: p.description, argsSchema: p.args },
+      (args) => message(p.text(args ?? {})));
+  }
+}

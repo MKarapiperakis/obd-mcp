@@ -1,6 +1,7 @@
 // =====================================================================================
 // smoke.js: end-to-end test. Starts the MCP server the same way Claude does and calls
-// every tool against the simulator, checking the important results.
+// every tool against the simulator, checking the important results. It also checks the
+// ready-made workflows (prompts).
 //
 //   npm test                              -> tests the source (node src/index.js)
 //   node test/smoke.js dist/obd-mcp.exe   -> tests the built executable (step 7)
@@ -75,7 +76,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- 1. The server lists all its tools ----------------------------------------------
 const { tools } = await client.listTools();
 console.log('tools:', tools.map((t) => t.name).join(', '));
-check(tools.length === 12, `expected 12 tools, got ${tools.length}`);
+check(tools.length === 13, `expected 13 tools, got ${tools.length}`);
+
+// ...and its ready-made workflows (prompts.js). Fetch one to check it builds a message
+// that includes the argument we pass.
+const { prompts } = await client.listPrompts();
+console.log('prompts:', prompts.map((p) => p.name).join(', '));
+check(prompts.length === 9, `expected 9 prompts, got ${prompts.length}`);
+const prompt = await client.getPrompt({ name: 'check_engine', arguments: { details: 'rough idle when cold' } });
+const promptText = prompt.messages[0]?.content?.text ?? '';
+check(promptText.includes('rough idle when cold') && promptText.includes('read_fault_codes'),
+  'check_engine prompt should include the details and the tools to call');
 
 // ---- 2. Reading before connecting must fail with a helpful message --------------------
 await call('read_live_data', {}, { expectError: true });
@@ -98,6 +109,11 @@ check(some?.data?.oil_temp?.value === null, 'oil_temp should be null (unsupporte
 const dtcs = await call('read_fault_codes');
 check(dtcs?.codes?.includes('P0171'), 'expected the simulator\'s P0171 code');
 
+// The simulator's light is on with 1 code; all self-tests done except the evap system.
+const ready = await call('read_readiness');
+check(ready?.mil_on === true && ready?.dtc_count === 1, 'readiness: light should be on with 1 code');
+check(ready?.incomplete?.length === 1, 'readiness: exactly one monitor should be incomplete');
+
 const info = await call('read_vehicle_info');
 check(info?.vin?.length === 17, 'VIN should be 17 characters');
 
@@ -117,6 +133,10 @@ const cleared = await call('clear_fault_codes', { confirm: true });
 check(cleared?.cleared === true, 'clear should report success');
 const after = await call('read_fault_codes');
 check(after?.count === 0, 'no codes should remain after clearing');
+// Clearing resets the self-tests, like on a real car: light off, every monitor incomplete.
+const readyAfter = await call('read_readiness');
+check(readyAfter?.mil_on === false && readyAfter?.incomplete?.length === readyAfter?.monitors?.length,
+  'after clearing, the light should be off and every monitor incomplete');
 
 // ---- 8. Disconnect ------------------------------------------------------------------
 await call('disconnect');

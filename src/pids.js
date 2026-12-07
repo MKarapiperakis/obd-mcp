@@ -140,3 +140,59 @@ export function decodeDtcBytes(bytes) {
   }
   return codes;
 }
+
+// -------------------------------------------------------------------------------------
+// Mode 01 PID 01: "monitor status since codes cleared" (readiness monitors).
+//
+// Not a measurement like the PIDs above, but 4 bytes of yes/no flags (bits), so it has
+// its own decoder instead of an entry in PIDS. It answers two questions:
+//   - Is the check-engine light (MIL) on, and how many codes are stored?
+//   - Has the car finished its self-tests ("monitors") since the codes were last cleared?
+//
+// Why monitors matter: after clearing codes (mode 04) or disconnecting the battery, every
+// monitor goes back to "incomplete" until the car has been driven enough to re-run its
+// self-tests. Emissions inspections reject a car with incomplete monitors, and a used
+// car with everything incomplete may have had its codes cleared just before the sale.
+//
+// Layout (SAE J1979), A = first byte:
+//   A  bit 7      check-engine light on
+//      bits 0-6   number of stored codes
+//   B  bit 3      0 = petrol (spark ignition), 1 = diesel (compression ignition)
+//      bits 0-2   three monitors every car has: available?  (1 = yes)
+//      bits 4-6   the same three:                incomplete? (1 = still running)
+//   C  bits 0-7   eight engine-specific monitors: available?
+//   D  bits 0-7   the same eight:                 incomplete?
+// Note the inversion: for "incomplete" bits, 0 is the GOOD value (test finished).
+// -------------------------------------------------------------------------------------
+
+// Which monitor each bit of B (bits 0-2), and of C/D (bits 0-7), stands for. The names
+// for C/D depend on the engine type, read from bit 3 of B.
+const COMMON_MONITORS = ['misfire', 'fuel_system', 'components'];
+const PETROL_MONITORS = ['catalyst', 'heated_catalyst', 'evaporative_system', 'secondary_air',
+  'ac_refrigerant', 'oxygen_sensor', 'oxygen_sensor_heater', 'egr_system'];
+const DIESEL_MONITORS = ['nmhc_catalyst', 'nox_scr', null, 'boost_pressure',
+  null, 'exhaust_gas_sensor', 'particulate_filter', 'egr_vvt'];   // null = reserved bit
+
+// (x >> n) & 1 = the value (0 or 1) of bit number n of x, counting from 0 on the right.
+const bit = (x, n) => (x >> n) & 1;
+
+export function decodeMonitorStatus([a, b, c, d]) {
+  const diesel = bit(b, 3) === 1;
+  const monitors = [];
+
+  // List only the monitors this car has ("available" bit set); report each as complete or not.
+  COMMON_MONITORS.forEach((name, n) => {
+    if (bit(b, n)) monitors.push({ name, complete: !bit(b, n + 4) });
+  });
+  (diesel ? DIESEL_MONITORS : PETROL_MONITORS).forEach((name, n) => {
+    if (name && bit(c, n)) monitors.push({ name, complete: !bit(d, n) });
+  });
+
+  return {
+    mil_on: bit(a, 7) === 1,
+    dtc_count: a & 0x7f,                         // 0x7f = binary 0111 1111: the low 7 bits
+    engine: diesel ? 'diesel' : 'petrol',
+    monitors,
+    incomplete: monitors.filter((m) => !m.complete).map((m) => m.name),
+  };
+}
