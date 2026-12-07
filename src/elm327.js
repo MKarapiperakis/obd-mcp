@@ -20,6 +20,7 @@
 //   3. Only ONE command at a time. Sending a second one before the ">" confuses it.
 // =====================================================================================
 
+import { EventEmitter } from 'node:events';
 import { openTransport } from './transports.js';
 import { PIDS, PID_BY_NAME, decodeDtcBytes, decodeMonitorStatus } from './pids.js';
 
@@ -27,16 +28,22 @@ import { PIDS, PID_BY_NAME, decodeDtcBytes, decodeMonitorStatus } from './pids.j
 // before going ahead anyway. See #drainLateReply().
 const LATE_REPLY_GRACE_MS = 2000;
 
-export class Elm327 {
+// Elm327 is an EventEmitter so it can tell the server about one event:
+//   'lost'  the connection dropped by itself (not after disconnect()). index.js uses it to
+//           stop a running drive log instead of letting it fail silently every few seconds.
+export class Elm327 extends EventEmitter {
   // `open` is the function that opens a transport. It's only replaced in tests
   // (test/driver.js), which pass a fake adapter instead of a real one.
   constructor({ open = openTransport } = {}) {
+    super(); // sets up the EventEmitter part
     this.open = open;
     this.transport = null;  // the open connection from step 3 (null = not connected)
     this.target = null;     // what we connected to: "sim", "COM5", "tcp://..."
 
     // A chain of promises that makes commands wait their turn (rule 3). See send().
     this.queue = Promise.resolve();
+    // The same idea for connect(): a second connect waits until the first has finished.
+    this.connecting = Promise.resolve();
 
     this.buffer = '';       // text received so far that isn't a complete reply yet
     this.pending = null;    // the command currently waiting for its reply: { resolve, reject, timer }
@@ -50,8 +57,19 @@ export class Elm327 {
 
   // -----------------------------------------------------------------------------------
   // Open the connection and prepare the adapter for use.
+  //
+  // Connect calls run one after the other. Two can overlap for real: with OBD_TARGET set,
+  // the server connects by itself at startup, and Claude may call connect during that
+  // time. If the second call closed the connection the first was still setting up, both
+  // would fail. Instead the second waits, then reconnects as asked.
   // -----------------------------------------------------------------------------------
-  async connect(target, baudRate) {
+  connect(target, baudRate) {
+    const attempt = this.connecting.then(() => this.#connect(target, baudRate));
+    this.connecting = attempt.catch(() => {}); // a failed attempt mustn't block the next one
+    return attempt;
+  }
+
+  async #connect(target, baudRate) {
     if (this.transport) await this.disconnect(); // reconnecting: close the old one first
 
     const t = await this.open(target, baudRate);
@@ -69,7 +87,9 @@ export class Elm327 {
     // The connection closed by itself (WiFi or Bluetooth dropped, adapter unplugged).
     // Without this, we'd think we're still connected and every command would just time out.
     t.on('close', () => {
-      if (this.transport === t) this.#reset(new Error('Connection to the adapter was lost. Call connect again.'));
+      if (this.transport !== t) return;
+      this.#reset(new Error('Connection to the adapter was lost. Call connect again.'));
+      this.emit('lost', target); // tell the server (see the note above the class)
     });
 
     // If the setup below fails (usually: the port opened but the adapter doesn't answer,
@@ -78,6 +98,9 @@ export class Elm327 {
     try {
       return await this.#setup(target);
     } catch (e) {
+      // Close only the connection THIS call opened. If disconnect() was called meanwhile,
+      // it's already closed, and this.transport may even be a newer connection.
+      if (this.transport !== t) throw new Error(`Connecting to ${target} was interrupted by a disconnect.`);
       await this.disconnect();
       throw new Error(`The adapter on ${target} did not respond correctly (${e.message}). ` +
         'Check that it is plugged in and the ignition is on; for a serial adapter, try another baud rate.');
@@ -321,17 +344,28 @@ export class Elm327 {
 
   // -----------------------------------------------------------------------------------
   // Read stored fault codes (mode 03). Returns e.g. ['P0171'], or [] if there are none.
+  // Throws if the car didn't answer, so "no answer" is never reported as "no codes".
   // -----------------------------------------------------------------------------------
   async readDtcs() {
     const reply = await this.send('03', 5000);
-    if (/NO DATA/i.test(reply)) return [];
+
+    // A mode 03 reply STARTS with "43". Only look at the first byte: a code such as
+    // P0443 contains the byte 43 too, and mustn't be mistaken for a new reply.
+    const messages = Elm327.#messages(reply).filter((m) => m.bytes[0] === 0x43);
+
+    if (!messages.length) {
+      // Some cars say "no codes stored" with NO DATA instead of "43 00".
+      if (/NO DATA/i.test(reply)) return [];
+      // Anything else (UNABLE TO CONNECT, CAN ERROR, BUS INIT: ...ERROR, ?, STOPPED...)
+      // means the car never answered. That must be an error: returning [] would make
+      // Claude tell the user "no fault codes", a wrong diagnosis.
+      throw new Error(`The car did not answer the fault-code request (reply: ${reply || 'empty'}). ` +
+        'Check that the ignition is on, then try again.');
+    }
 
     // A Set ignores duplicates: if two ECUs report the same code, we only list it once.
     const codes = new Set();
-    for (const { bytes, multiFrame } of Elm327.#messages(reply)) {
-      // A mode 03 reply STARTS with "43". Only look at the first byte: a code such as
-      // P0443 contains the byte 43 too, and mustn't be mistaken for a new reply.
-      if (bytes[0] !== 0x43) continue;
+    for (const { bytes, multiFrame } of messages) {
       let data = bytes.slice(1);       // everything after "43"
 
       // Newer cars (CAN protocol) put a "how many codes" byte first: "43 01 01 71".

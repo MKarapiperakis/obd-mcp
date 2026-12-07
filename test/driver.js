@@ -103,6 +103,18 @@ for (const [label, raw, expected] of [
   check((await elm.readVin()) === 'WVWZZZ1KZ6W000001', 'VIN read from a multi-line CAN reply');
 }
 
+// A car that doesn't answer must be an error, never "no fault codes" (a wrong diagnosis).
+// Only NO DATA (how some cars say "no codes") may become an empty list.
+for (const raw of ['UNABLE TO CONNECT', 'CAN ERROR', 'BUS INIT: ...ERROR', '?', 'STOPPED']) {
+  const { elm } = await connected({ replies: { '03': raw } });
+  const err = await elm.readDtcs().then(() => null, (e) => e);
+  check(!!err, `"${raw}" is an error, not "no codes" (${err?.message})`);
+}
+{
+  const { elm } = await connected({ replies: { '03': 'NO DATA' } });
+  check(same(await elm.readDtcs(), []), '"NO DATA" means no codes');
+}
+
 // ---- Bug 2: a late reply must not be handed to the next command ------------------------
 console.log('Late replies');
 for (const interrupt of [true, false]) {
@@ -139,6 +151,32 @@ console.log('Dropped connection');
   const after = await elm.readPid('rpm').then(() => null, (e) => e);
   check(after && /not connected/i.test(after.message), 'later commands fail right away');
 }
+{
+  // The server's 'lost' listener stops a running drive log. It must fire when the
+  // connection drops, but not on a deliberate disconnect().
+  const { elm, adapter } = await connected();
+  let lost = 0;
+  elm.on('lost', () => lost++);
+  adapter.drop();
+  check(lost === 1, `'lost' event fires once when the connection drops (fired ${lost} times)`);
+  const again = await connected();
+  again.elm.on('lost', () => lost++);
+  await again.elm.disconnect();
+  check(lost === 1, `'lost' event does not fire on disconnect()`);
+}
+
+// ---- Two connect calls at the same time (auto-connect at startup + Claude's connect) -----
+console.log('Overlapping connects');
+{
+  const elm = new Elm327({ open: async () => new FakeAdapter({ delays: { ATZ: 50 } }) });
+  const [a, b] = await Promise.allSettled([elm.connect('fake'), elm.connect('fake')]);
+  check(a.status === 'fulfilled' && b.status === 'fulfilled',
+    `both calls succeed (${a.reason?.message ?? 'ok'} / ${b.reason?.message ?? 'ok'})`);
+  check(elm.connected && elm.info.adapter?.includes('ELM327'), 'the driver is connected afterwards');
+  const rpm = await elm.readPid('rpm').catch((e) => ({ error: e.message }));
+  check(typeof rpm.value === 'number', `and can read (${JSON.stringify(rpm)})`);
+}
+
 {
   const { elm } = await connected();
   check(elm.info.adapter?.includes('ELM327'), 'adapter info present while connected');

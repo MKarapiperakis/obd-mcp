@@ -22,8 +22,10 @@
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { Simulator } from '../src/simulator.js';
 
 // Optional first argument: path to a built executable. Without it, run the source.
 const exe = process.argv[2];
@@ -140,6 +142,47 @@ check(readyAfter?.mil_on === false && readyAfter?.incomplete?.length === readyAf
 
 // ---- 8. Disconnect ------------------------------------------------------------------
 await call('disconnect');
+
+// ---- 9. A WiFi adapter that drops while a drive log is running -----------------------
+// A fake WiFi adapter on a local TCP port, answering through the simulator. The server
+// connects with tcp://, starts a log, then the "adapter" hangs up. The log must stop,
+// get_status must say why, and stop_logging must still return what was recorded.
+const sockets = [];
+const wifi = net.createServer((sock) => {
+  sockets.push(sock);
+  const sim = new Simulator();
+  let input = '';
+  sock.on('data', (d) => {
+    input += d.toString('latin1');
+    let end;
+    while ((end = input.indexOf('\r')) !== -1) {
+      const cmd = input.slice(0, end).trim();
+      input = input.slice(end + 1);
+      sock.write(`${sim.handle(cmd)}\r\r>`, 'latin1');
+    }
+  });
+  sock.on('error', () => {});
+});
+await new Promise((r) => wifi.listen(0, '127.0.0.1', r));
+const port = wifi.address().port;
+
+await call('connect', { target: `tcp://127.0.0.1:${port}` });
+await call('start_logging', { interval_seconds: 0.5 });
+await sleep(1600);
+sockets.forEach((s) => s.destroy()); // the adapter hangs up
+await sleep(300);
+
+const status = await call('get_status');
+check(status?.connected === false, 'after the drop, get_status should say not connected');
+check(status?.logging === false && status?.logging_stopped?.reason?.includes('lost'),
+  'after the drop, the log should be stopped, with the reason');
+const dropped = await call('stop_logging');
+check(dropped?.samples >= 2 && /lost/.test(dropped?.note ?? ''),
+  'stop_logging should return the samples recorded before the drop, with a note');
+const statusAfter = await call('get_status');
+check(!statusAfter?.logging_stopped, 'once collected, the interrupted log is no longer reported');
+wifi.close();
+
 await client.close(); // also stops the server process
 
 // ---- Result -------------------------------------------------------------------------

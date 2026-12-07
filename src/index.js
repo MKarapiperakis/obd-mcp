@@ -49,6 +49,20 @@ const LOG_DIR = process.env.OBD_MCP_LOG_DIR || path.join(os.homedir(), 'obd-mcp-
 // The drive log that's currently recording, or null. Shape: { timer, file, samples, pids, startedAt, busy }
 let logger = null;
 
+// A log that stopped because the connection dropped, kept so that stop_logging can still
+// return what was recorded and get_status can say why it stopped. Shape: logger + stoppedAt.
+let interruptedLog = null;
+
+// The connection dropped by itself (WiFi / Bluetooth lost, adapter unplugged). Stop the
+// drive log: otherwise its timer would keep running, every reading would fail silently,
+// and get_status would still show it as recording.
+elm.on('lost', () => {
+  const done = stopLogging();
+  if (!done) return;
+  interruptedLog = { ...done, stoppedAt: new Date().toISOString() };
+  console.error('[obd-mcp] connection to the adapter lost; drive log stopped'); // stderr, never stdout
+});
+
 // -------------------------------------------------------------------------------------
 // Small helpers for building tool results.
 // MCP results are a list of "content" items. We always return one text item containing
@@ -123,6 +137,15 @@ server.registerTool('get_status', { description: 'Connection status, adapter inf
     connected: elm.connected,
     ...elm.info,
     logging: logger ? { file: logger.file, samples: logger.samples.length, since: logger.startedAt } : false,
+    // Present only after a log was stopped by a dropped connection (until stop_logging collects it).
+    ...(interruptedLog && {
+      logging_stopped: {
+        reason: 'connection to the adapter lost',
+        at: interruptedLog.stoppedAt,
+        file: interruptedLog.file,
+        samples: interruptedLog.samples.length,
+      },
+    }),
   })));
 
 // =====================================================================================
@@ -208,6 +231,7 @@ server.registerTool('start_logging', {
 }, guard(async ({ interval_seconds = 2, sensors }) => {
   if (!elm.connected) throw new Error('Not connected.');
   stopLogging(); // only one log at a time
+  interruptedLog = null; // a new log replaces any interrupted one
 
   fs.mkdirSync(LOG_DIR, { recursive: true }); // create the folder if it doesn't exist
   const startedAt = new Date().toISOString();
@@ -264,8 +288,19 @@ function summarise(samples) {
 server.registerTool('stop_logging', { description: 'Stop recording and return min/max/avg for each sensor.' },
   guard(async () => {
     const done = stopLogging();
-    if (!done) return json({ logging: false, note: 'No log was running.' });
-    return json({ file: done.file, ...summarise(done.samples) });
+    if (done) return json({ file: done.file, ...summarise(done.samples) });
+
+    // The log already stopped because the connection dropped: return what it recorded.
+    if (interruptedLog) {
+      const log = interruptedLog;
+      interruptedLog = null;
+      return json({
+        file: log.file,
+        note: `Logging stopped at ${log.stoppedAt} because the connection to the adapter was lost. The summary covers the drive up to then.`,
+        ...summarise(log.samples),
+      });
+    }
+    return json({ logging: false, note: 'No log was running.' });
   }));
 
 // Works on any saved log, even from an earlier session, because it reads the file from disk.

@@ -34,7 +34,7 @@ npm install
 npm test
 ```
 
-`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results. It should end with `all checks passed`.
+`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, two overlapping connects and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
 
 The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean) and one unfinished readiness self-test, so every feature can be tried at a desk. It answers the way a modern CAN car does, including long replies split over several lines (the VIN, or three or more fault codes).
 
@@ -245,7 +245,8 @@ Add an entry to `PIDS` in `src/pids.js` with the formula from the [OBD-II PID li
 | Problem | Try |
 |---|---|
 | `The adapter on COM5 did not respond correctly (Timeout waiting for reply to ATZ)` | Wrong port or wrong baud rate. Try `OBD_BAUD=9600` or `115200`. The server stays disconnected, so just call `connect` again |
-| `Connection to the adapter was lost` | The WiFi or Bluetooth link dropped, or the USB adapter was unplugged. Reconnect (rejoin the adapter's WiFi if needed) and call `connect` again |
+| `Connection to the adapter was lost` | The WiFi or Bluetooth link dropped, or the USB adapter was unplugged. Reconnect (rejoin the adapter's WiFi if needed) and call `connect` again. A running drive log stops at that moment; `get_status` shows why, and `stop_logging` still returns what was recorded |
+| `The car did not answer the fault-code request` | The adapter answered but the car didn't (`UNABLE TO CONNECT`, `CAN ERROR`...), usually because the ignition is off. Turn it on and ask again. This is reported as an error on purpose: "no answer" must never look like "no fault codes" |
 | One request timed out, the next is a few seconds slow | Expected: after a timeout the server stops the adapter and throws away its late answer (up to 2 s), so it can't be mistaken for the next reply |
 | Connects, but every value is `null` | Turn the ignition ON. Some older or non-EU cars use protocols cheap clones handle poorly |
 | First reading is very slow | Normal: the adapter is detecting the car's protocol, which can take 10+ seconds on clones |
