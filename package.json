@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
-    "test": "node test/smoke.js",
+    "test": "node test/driver.js && node test/smoke.js",
     "check:pids": "node scripts/check-pids.js",
     "try:sim": "node scripts/try-simulator.js",
     "try:transport": "node scripts/try-transport.js",

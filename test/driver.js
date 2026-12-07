@@ -1,0 +1,150 @@
+// =====================================================================================
+// driver.js: tests for the ELM327 driver (src/elm327.js) against a fake adapter.
+//
+// smoke.js tests the whole server against a well-behaved simulator. This file covers what
+// real adapters and cars do that the simulator normally doesn't:
+//   - several fault codes, split over several lines (CAN multi-frame replies)
+//   - replies from older (non-CAN) protocols and from two ECUs at once
+//   - a reply that arrives after its command has timed out
+//   - an adapter that never answers (wrong baud rate)
+//   - a connection that drops (WiFi / Bluetooth)
+//
+//   node test/driver.js     (also run by `npm test`)
+// =====================================================================================
+
+import { EventEmitter } from 'node:events';
+import { Elm327 } from '../src/elm327.js';
+import { Simulator } from '../src/simulator.js';
+
+let failures = 0;
+function check(ok, message) {
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${message}`);
+  if (!ok) failures++;
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// -------------------------------------------------------------------------------------
+// A fake adapter: answers through the simulator, but its behaviour can be changed.
+//   delays:     { '010C': 400 } -> answer that command after 400 ms (default 5 ms)
+//   replies:    { '03': '...' } -> send this raw text instead of the simulator's answer
+//   interrupt:  true = like a real ELM327, a character sent while it's busy stops the
+//               command ("STOPPED"); false = it ignores it and answers late anyway
+//   silent:     true = never answers anything (wrong baud rate)
+// -------------------------------------------------------------------------------------
+class FakeAdapter extends EventEmitter {
+  constructor({ sim = new Simulator(), delays = {}, replies = {}, interrupt = true, silent = false } = {}) {
+    super();
+    Object.assign(this, { sim, delays, replies, interrupt, silent });
+    this.input = '';
+    this.busy = null; // timer of the reply being "worked on"
+  }
+
+  write(s) {
+    if (this.busy && this.interrupt) {               // interrupted while working
+      clearTimeout(this.busy);
+      this.busy = null;
+      this.emit('data', 'STOPPED\r\r>');
+      return;
+    }
+    this.input += s;
+    let end;
+    while ((end = this.input.indexOf('\r')) !== -1) {
+      const cmd = this.input.slice(0, end).trim();
+      this.input = this.input.slice(end + 1);
+      if (this.silent) continue;
+      const reply = this.replies[cmd] ?? this.sim.handle(cmd);
+      this.busy = setTimeout(() => {
+        this.busy = null;
+        this.emit('data', `${reply}\r\r>`);
+      }, this.delays[cmd] ?? 5);
+    }
+  }
+
+  close() { clearTimeout(this.busy); this.emit('close'); }
+  drop() { this.close(); } // the connection breaks without us asking
+}
+
+// Connect a new driver to a fake adapter.
+async function connected(options) {
+  const adapter = new FakeAdapter(options);
+  const elm = new Elm327({ open: async () => adapter });
+  await elm.connect('fake');
+  return { elm, adapter };
+}
+
+// ---- Bug 1: fault codes ---------------------------------------------------------------
+console.log('Fault codes');
+const P0171 = [0x01, 0x71], P0300 = [0x03, 0x00], P0420 = [0x04, 0x20], P0443 = [0x04, 0x43];
+for (const [label, dtcs, expected] of [
+  ['none', [], []],
+  ['one (single CAN line)', [P0171], ['P0171']],
+  ['two (single CAN line)', [P0171, P0300], ['P0171', 'P0300']],
+  ['four incl. P0443 (multi-line CAN)', [P0171, P0300, P0420, P0443], ['P0171', 'P0300', 'P0420', 'P0443']],
+  ['seven (three CAN frames)', [P0171, P0300, P0420, P0443, [0x01, 0x01], [0x01, 0x02], [0x01, 0x03]],
+    ['P0171', 'P0300', 'P0420', 'P0443', 'P0101', 'P0102', 'P0103']],
+]) {
+  const { elm } = await connected({ sim: new Simulator({ dtcs }) });
+  const codes = await elm.readDtcs();
+  check(same(codes, expected), `${label}: ${JSON.stringify(codes)}`);
+}
+
+// Older protocols (no count byte, 3 codes per line, padded with 00) and two ECUs answering.
+for (const [label, raw, expected] of [
+  ['older protocol, two lines', '43 01 71 03 00 04 20\r43 04 43 00 00 00 00', ['P0171', 'P0300', 'P0420', 'P0443']],
+  ['two ECUs on CAN', '43 01 01 71\r43 01 07 00', ['P0171', 'P0700']],
+]) {
+  const { elm } = await connected({ replies: { '03': raw } });
+  const codes = await elm.readDtcs();
+  check(same(codes, expected), `${label}: ${JSON.stringify(codes)}`);
+}
+
+{
+  const { elm } = await connected();
+  check((await elm.readVin()) === 'WVWZZZ1KZ6W000001', 'VIN read from a multi-line CAN reply');
+}
+
+// ---- Bug 2: a late reply must not be handed to the next command ------------------------
+console.log('Late replies');
+for (const interrupt of [true, false]) {
+  const how = interrupt ? 'adapter stops when interrupted' : 'adapter answers late anyway';
+  const { elm } = await connected({ delays: { '010C': 400 }, interrupt });
+  const timedOut = await elm.send('010C', 100).then(() => false, () => true);
+  check(timedOut, `${how}: the RPM request times out`);
+  const coolant = await elm.readPid('coolant_temp');
+  check(typeof coolant.value === 'number' && !coolant.note, `${how}: next command gets its own reply (${JSON.stringify(coolant)})`);
+  const volts = await elm.batteryVoltage();
+  check(/^\d+(\.\d+)?V$/.test(volts), `${how}: battery voltage still correct (${volts})`);
+}
+
+// ---- Bug 3: a failed setup must not leave us "connected" -------------------------------
+console.log('Adapter that never answers');
+{
+  const elm = new Elm327({ open: async () => new FakeAdapter({ silent: true }) });
+  const err = await elm.connect('fake').then(() => null, (e) => e);
+  check(!!err, `connect fails (${err?.message})`);
+  check(elm.connected === false && same(elm.info, {}), 'and the driver is not connected afterwards');
+}
+
+// ---- Bug 4: a dropped connection is noticed, and disconnect forgets the adapter -------
+console.log('Dropped connection');
+{
+  const { elm, adapter } = await connected({ delays: { '010C': 60000 } });
+  const started = Date.now();
+  const reading = elm.readPid('rpm').then(() => null, (e) => e); // will never be answered
+  setTimeout(() => adapter.drop(), 50);
+  const err = await reading;
+  check(err && /lost/i.test(err.message) && Date.now() - started < 1000,
+    `a waiting command fails at once (${err?.message})`);
+  check(elm.connected === false && same(elm.info, {}), 'the driver reports not connected');
+  const after = await elm.readPid('rpm').then(() => null, (e) => e);
+  check(after && /not connected/i.test(after.message), 'later commands fail right away');
+}
+{
+  const { elm } = await connected();
+  check(elm.info.adapter?.includes('ELM327'), 'adapter info present while connected');
+  await elm.disconnect();
+  check(elm.connected === false && same(elm.info, {}), 'disconnect clears the adapter info');
+}
+
+console.log(failures ? `\n${failures} check(s) FAILED` : '\nall driver checks passed');
+process.exitCode = failures ? 1 : 0;

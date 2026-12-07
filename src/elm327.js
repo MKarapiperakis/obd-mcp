@@ -23,8 +23,15 @@
 import { openTransport } from './transports.js';
 import { PIDS, PID_BY_NAME, decodeDtcBytes, decodeMonitorStatus } from './pids.js';
 
+// After a command times out, how long the next command waits for the adapter's late ">"
+// before going ahead anyway. See #drainLateReply().
+const LATE_REPLY_GRACE_MS = 2000;
+
 export class Elm327 {
-  constructor() {
+  // `open` is the function that opens a transport. It's only replaced in tests
+  // (test/driver.js), which pass a fake adapter instead of a real one.
+  constructor({ open = openTransport } = {}) {
+    this.open = open;
     this.transport = null;  // the open connection from step 3 (null = not connected)
     this.target = null;     // what we connected to: "sim", "COM5", "tcp://..."
 
@@ -33,6 +40,7 @@ export class Elm327 {
 
     this.buffer = '';       // text received so far that isn't a complete reply yet
     this.pending = null;    // the command currently waiting for its reply: { resolve, reject, timer }
+    this.lateReply = null;  // set after a timeout: a promise that settles once the late ">" is gone
     this.info = {};         // adapter version + protocol, filled in by connect()
   }
 
@@ -46,15 +54,38 @@ export class Elm327 {
   async connect(target, baudRate) {
     if (this.transport) await this.disconnect(); // reconnecting: close the old one first
 
-    this.transport = await openTransport(target, baudRate);
+    const t = await this.open(target, baudRate);
+    this.transport = t;
     this.target = target;
+    this.info = {};
 
+    // Each handler first checks `this.transport === t`: after a reconnect, the OLD
+    // connection may still deliver a last event, and it mustn't disturb the new one.
+    //
     // Every piece of incoming text goes to #onData, which looks for the ">".
-    this.transport.on('data', (chunk) => this.#onData(chunk));
-    // If the connection breaks (cable unplugged...), fail the command that's waiting.
-    // `?.` = "only if this.pending isn't null"
-    this.transport.on('error', (e) => this.pending?.reject(e));
+    t.on('data', (chunk) => { if (this.transport === t) this.#onData(chunk); });
+    // A transport error (cable unplugged...) fails the command that's waiting.
+    t.on('error', (e) => { if (this.transport === t) this.#failPending(e); });
+    // The connection closed by itself (WiFi or Bluetooth dropped, adapter unplugged).
+    // Without this, we'd think we're still connected and every command would just time out.
+    t.on('close', () => {
+      if (this.transport === t) this.#reset(new Error('Connection to the adapter was lost. Call connect again.'));
+    });
 
+    // If the setup below fails (usually: the port opened but the adapter doesn't answer,
+    // e.g. wrong baud rate), close the connection again. Otherwise get_status would say
+    // "connected" for an adapter that never answered.
+    try {
+      return await this.#setup(target);
+    } catch (e) {
+      await this.disconnect();
+      throw new Error(`The adapter on ${target} did not respond correctly (${e.message}). ` +
+        'Check that it is plugged in and the ignition is on; for a serial adapter, try another baud rate.');
+    }
+  }
+
+  // Reset the adapter and configure it. Only called by connect().
+  async #setup(target) {
     // ATZ = full reset. It prints the adapter's version ("ELM327 v1.5"). Slow on real
     // hardware, so we allow 5 s instead of the default 3 s.
     const version = await this.send('ATZ', 5000);
@@ -82,9 +113,57 @@ export class Elm327 {
   }
 
   async disconnect() {
-    this.transport?.close();
+    const t = this.transport;
+    this.#reset(new Error('Disconnected.'));
+    t?.close();
+  }
+
+  // Forget the connection and everything we knew about it. Any command still waiting
+  // fails with `reason` right away instead of waiting for its timeout.
+  #reset(reason) {
     this.transport = null;
     this.target = null;
+    this.info = {};
+    this.buffer = '';
+    this.#failPending(reason);
+  }
+
+  // Fail the command that's waiting for a reply (if any).
+  #failPending(err) {
+    if (!this.pending) return;
+    const { reject, timer } = this.pending;
+    clearTimeout(timer);
+    this.pending = null;
+    reject(err);
+  }
+
+  // -----------------------------------------------------------------------------------
+  // Called when a command timed out. The adapter may still be working on it (common
+  // during the slow SEARCHING... phase) and answer a moment later. If the next command
+  // were sent straight away, it would receive that late answer as its own reply:
+  // a coolant reading would come back with the RPM reply.
+  //
+  // So we:
+  //   1. send a space: any character interrupts an ELM327 that is busy. It stops,
+  //      prints "STOPPED" and a ">". (If it was idle, the space just sits in front of
+  //      the next command, and the ELM327 ignores spaces.)
+  //   2. make the next command wait until that ">" (or the late answer) has arrived and
+  //      been thrown away, or LATE_REPLY_GRACE_MS has passed if the adapter is silent.
+  // -----------------------------------------------------------------------------------
+  #drainLateReply() {
+    this.lateReply = new Promise((done) => {
+      const finish = () => {
+        clearTimeout(drain.timer);
+        if (this.pending === drain) this.pending = null;
+        this.buffer = '';
+        this.lateReply = null;
+        done();
+      };
+      // Pretend to be a waiting command, so #onData hands the late reply to us.
+      const drain = { resolve: finish, reject: finish, timer: setTimeout(finish, LATE_REPLY_GRACE_MS) };
+      this.pending = drain;
+    });
+    this.transport?.write(' ');
   }
 
   // -----------------------------------------------------------------------------------
@@ -124,13 +203,19 @@ export class Elm327 {
     if (!this.transport) return Promise.reject(new Error('Not connected. Call connect first.'));
 
     // `run` actually sends the command. It isn't called here, only when its turn comes.
-    const run = () =>
-      new Promise((resolve, reject) => {
+    const run = async () => {
+      // If the previous command timed out, first get rid of its late reply.
+      if (this.lateReply) await this.lateReply;
+      // The connection may have dropped while this command was waiting its turn.
+      if (!this.transport) throw new Error('Not connected. Call connect first.');
+
+      return new Promise((resolve, reject) => {
         this.buffer = ''; // throw away any leftover text from before
 
         // Fail if no ">" arrives in time (ignition off, wrong baud rate, adapter asleep...).
         const timer = setTimeout(() => {
           this.pending = null;
+          this.#drainLateReply(); // the adapter may still answer later: see above
           reject(new Error(`Timeout waiting for reply to ${cmd}`));
         }, timeoutMs);
 
@@ -145,6 +230,7 @@ export class Elm327 {
           .filter((l) => l && l !== cmd && !/^SEARCHING/i.test(l)) // drop empty lines, an echo of our command, and SEARCHING...
           .join('\n'),                       // -> "41 00 BE 3F B8 13"
       );
+    };
 
     // Chain after the previous command. Passing `run` twice means "run whether the previous
     // command succeeded or failed": one failed command mustn't block all the ones after it.
@@ -165,6 +251,40 @@ export class Elm327 {
       .split(/\s+/)                               // split at spaces
       .filter((x) => /^[0-9A-F]{2}$/i.test(x))    // keep only 2-hex-digit pieces
       .map((x) => parseInt(x, 16));               // hex text -> number
+  }
+
+  // -----------------------------------------------------------------------------------
+  // Split a reply into messages, each as an array of bytes.
+  //
+  // Usually every line is one message (one per answering ECU). But on CAN cars a CAN
+  // frame holds at most 7 bytes, so a longer message (3+ fault codes, the VIN) is split
+  // over several lines:
+  //   00A                       <- total length in bytes (hex): 0x00A = 10
+  //   0: 43 04 01 71 03 00      <- frame 0
+  //   1: 04 20 04 43 00 00 00   <- frame 1; the bytes past the length are padding
+  // Those lines are joined back into one message of exactly `length` bytes.
+  //
+  // Returns [{ bytes: [...], multiFrame: true/false }, ...]
+  // -----------------------------------------------------------------------------------
+  static #messages(reply) {
+    const msgs = [];
+    let multi = null; // the multi-frame message being collected, if any
+    for (const line of reply.split('\n')) {
+      if (/^[0-9A-F]{3}$/i.test(line)) {          // "00A": a multi-frame message starts
+        multi = { length: parseInt(line, 16), bytes: [], multiFrame: true };
+        msgs.push(multi);
+        continue;
+      }
+      const frame = line.match(/^[0-9A-F]:\s*(.*)$/i); // "1: 04 20 ...": one of its frames
+      if (frame && multi) {
+        multi.bytes.push(...Elm327.#bytes(frame[1]));
+        continue;
+      }
+      multi = null;                                 // anything else: a one-line message
+      msgs.push({ bytes: Elm327.#bytes(line), multiFrame: false });
+    }
+    for (const m of msgs) if (m.multiFrame) m.bytes = m.bytes.slice(0, m.length); // drop padding
+    return msgs;
   }
 
   // -----------------------------------------------------------------------------------
@@ -208,16 +328,20 @@ export class Elm327 {
 
     // A Set ignores duplicates: if two ECUs report the same code, we only list it once.
     const codes = new Set();
-    for (const line of reply.split('\n')) {
-      const b = Elm327.#bytes(line);
-      const i = b.indexOf(0x43);       // find the "43" (= reply to mode 03)
-      if (i === -1) continue;          // a line without it isn't a code line
-      let data = b.slice(i + 1);       // everything after "43"
+    for (const { bytes, multiFrame } of Elm327.#messages(reply)) {
+      // A mode 03 reply STARTS with "43". Only look at the first byte: a code such as
+      // P0443 contains the byte 43 too, and mustn't be mistaken for a new reply.
+      if (bytes[0] !== 0x43) continue;
+      let data = bytes.slice(1);       // everything after "43"
 
       // Newer cars (CAN protocol) put a "how many codes" byte first: "43 01 01 71".
       // Older protocols don't: "43 01 71". Codes are always pairs, so an odd number of
-      // bytes means the count byte is there; drop it.
-      if (data.length % 2 === 1) data = data.slice(1);
+      // bytes means the count byte is there. A multi-frame message is always CAN, so it
+      // always has one. Keep exactly `count` codes, so leftover bytes can't become codes.
+      if (multiFrame || data.length % 2 === 1) {
+        const count = data[0];
+        data = data.slice(1, 1 + count * 2);
+      }
 
       decodeDtcBytes(data).forEach((c) => codes.add(c));
     }
@@ -230,7 +354,9 @@ export class Elm327 {
   // -----------------------------------------------------------------------------------
   async clearDtcs() {
     const reply = await this.send('04', 5000);
-    return /44/.test(reply);
+    // A line that STARTS with 44. (Just "contains 44" would also accept an unrelated
+    // reply such as "41 0C 0C 44".)
+    return reply.split('\n').some((l) => Elm327.#bytes(l)[0] === 0x44);
   }
 
   // -----------------------------------------------------------------------------------
@@ -244,16 +370,16 @@ export class Elm327 {
   async readVin() {
     const reply = await this.send('0902', 5000);
 
-    // flatMap = map each line to an array of bytes, then join all arrays into one.
-    const bytes = reply.split('\n').flatMap((l) => {
-      const b = Elm327.#bytes(l.replace(/^\d+:/, '')); // drop "0:", "1:" line numbers
-      const i = b.indexOf(0x49);                       // "49" = reply to mode 09
-      return i >= 0 ? b.slice(i + 3) : b;              // skip "49 02 01" when present
-    });
+    // Use only messages that really are a VIN reply ("49 02 ..."); #messages has already
+    // joined CAN multi-frame lines. Older protocols send the VIN as several one-line
+    // messages ("49 02 01 00 00 00 57", "49 02 02 ..."), so take the data from each.
+    // flatMap = map each message to an array of bytes, then join all arrays into one.
+    const bytes = Elm327.#messages(reply)
+      .filter((m) => m.bytes[0] === 0x49 && m.bytes[1] === 0x02)
+      .flatMap((m) => m.bytes.slice(3));              // skip "49 02" and the message number
 
-    // Keep only bytes that are digits or capital letters (0x30 '0' to 0x5A 'Z'), then turn
-    // the codes into characters. Safe because a VIN never contains I, O or Q, so a stray
-    // 0x49 ('I') can't be part of a real VIN.
+    // Keep only bytes that are digits or capital letters (0x30 '0' to 0x5A 'Z'), which
+    // drops the 00 padding, then turn the codes into characters.
     const vin = String.fromCharCode(...bytes.filter((c) => c >= 0x30 && c <= 0x5a));
 
     // If extra characters slipped in at the start, the real VIN is the last 17.
@@ -262,8 +388,12 @@ export class Elm327 {
 
   // Battery voltage as measured by the adapter itself (AT command, doesn't ask the car).
   // Works even when the car's ECU doesn't answer, e.g. "12.4V".
+  // The reply is checked, so that anything other than a voltage is never passed on as one.
   async batteryVoltage() {
-    return this.send('ATRV');
+    const reply = await this.send('ATRV');
+    const m = reply.match(/^(\d+(?:\.\d+)?)\s*V$/im);
+    if (!m) throw new Error(`Unexpected reply to ATRV: ${reply}`);
+    return `${m[1]}V`;
   }
 
   // -----------------------------------------------------------------------------------

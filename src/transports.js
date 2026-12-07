@@ -8,13 +8,14 @@
 //   no adapter at all              ->  the simulator   (step 2)
 //
 // This file hides those differences. Whatever the connection, you get an object with
-// the same three things:
+// the same four things:
 //
 //   write(text)          send text to the adapter, e.g. "010C\r"
 //   on('data', cb)       cb(text) is called whenever text arrives from the adapter
+//   on('close', cb)      cb() is called when the connection ends (also after close())
 //   close()              hang up
 //
-// The driver in step 4 only uses those three, so it works with any adapter type.
+// The driver in step 4 only uses those, so it works with any adapter type.
 //
 // Important: a transport only moves raw text. It doesn't know what "010C" means and
 // doesn't wait for complete replies. Text can arrive in pieces ("41 0C" then " 0C 68\r>"),
@@ -57,6 +58,8 @@ class TcpTransport extends EventEmitter {
     // Forward everything the socket receives, converted from bytes to text.
     t.sock.on('data', (d) => t.emit('data', d.toString('latin1')));
     t.sock.on('error', (e) => t.emit('error', e));
+    // The adapter hung up, or the WiFi dropped. The driver listens for this.
+    t.sock.on('close', () => t.emit('close'));
     return t;
   }
 
@@ -91,6 +94,8 @@ class SerialTransport extends EventEmitter {
 
     t.port.on('data', (d) => t.emit('data', d.toString('latin1')));
     t.port.on('error', (e) => t.emit('error', e));
+    // The USB adapter was unplugged, or the Bluetooth link dropped. The driver listens for this.
+    t.port.on('close', () => t.emit('close'));
     return t;
   }
 
@@ -113,11 +118,20 @@ class SimTransport extends EventEmitter {
   }
 
   write(s) {
-    const reply = this.sim.handle(s.trim()); // trim() removes the "\r" the driver sends
+    // Like a real adapter, collect text until the "\r" that ends a command. (The driver
+    // sometimes sends a lone space to interrupt a slow command; see elm327.js. The
+    // simulator is never slow, so the space just becomes part of the next command.)
+    this.input = (this.input ?? '') + s;
+    const end = this.input.indexOf('\r');
+    if (end === -1) return;
+    const cmd = this.input.slice(0, end);
+    this.input = this.input.slice(end + 1);
+
+    const reply = this.sim.handle(cmd.trim()); // trim() removes spaces around the command
     setTimeout(() => this.emit('data', `${reply}\r\r>`), 15);
   }
 
-  close() {}
+  close() { this.emit('close'); }
 }
 
 // -------------------------------------------------------------------------------------

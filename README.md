@@ -34,7 +34,7 @@ npm install
 npm test
 ```
 
-`npm test` starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results. It should end with `all checks passed`.
+`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results. It should end with `all checks passed`.
 
 The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean) and one unfinished readiness self-test, so every feature can be tried at a desk.
 
@@ -154,7 +154,7 @@ Notes:
 | Command | What it does |
 |---|---|
 | `npm start` | Run the MCP server on stdio (normally Claude starts it for you) |
-| `npm test` | End-to-end test of every tool against the simulator |
+| `npm test` | Driver tests, then an end-to-end test of every tool against the simulator |
 | `npm run build:exe` | Build `dist/obd-mcp(.exe)` |
 | `npm run check:pids` | Check the byte-to-value formulas against hand-worked examples |
 | `npm run try:sim` | Talk to the simulator directly and see raw vs decoded replies |
@@ -195,6 +195,7 @@ src/transports.js    byte connections: serial (USB/Bluetooth), TCP (WiFi), simul
 src/elm327.js        adapter driver: command queue, setup, reply parsing
 src/index.js         MCP server and tool definitions
 src/prompts.js       ready-made workflows offered as MCP prompts
+test/driver.js       driver tests against a fake adapter (multi-line replies, timeouts, drops)
 test/smoke.js        end-to-end test through a real MCP client
 scripts/build-exe.js single-executable build
 scripts/plugin-start.js  starts the server for the Claude Code plugin (installs dependencies on first run)

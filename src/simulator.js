@@ -33,14 +33,42 @@ const hex = (n) => n.toString(16).toUpperCase().padStart(2, '0');
 // Example: 3120 -> [12, 48] because 256*12 + 48 = 3120
 const twoBytes = (v) => [v >> 8, v & 0xff];
 
+// -------------------------------------------------------------------------------------
+// Format a reply the way an ELM327 prints it for a CAN car (protocol A6) with headers off.
+// A CAN frame carries at most 7 bytes. A short message is printed as one line:
+//   43 01 01 71
+// A longer one is split into numbered frames, after a line with the total length in hex:
+//   00A                       <- 10 bytes in total
+//   0: 43 04 01 71 03 00      <- the first frame carries 6 bytes
+//   1: 04 20 04 43 00 00 00   <- the next ones 7 each; the last is padded with 00
+// Lines are separated by "\r", as on a real adapter.
+// -------------------------------------------------------------------------------------
+function canReply(bytes) {
+  if (bytes.length <= 7) return bytes.map(hex).join(' ');
+
+  const lines = [bytes.length.toString(16).toUpperCase().padStart(3, '0')];
+  lines.push('0: ' + bytes.slice(0, 6).map(hex).join(' '));
+  let rest = bytes.slice(6);
+  for (let n = 1; rest.length; n++) {
+    const frame = rest.slice(0, 7);
+    rest = rest.slice(7);
+    while (frame.length < 7) frame.push(0);                 // padding
+    // Frame numbers are a single hex digit: after F comes 0 again.
+    lines.push(`${(n % 16).toString(16).toUpperCase()}: ` + frame.map(hex).join(' '));
+  }
+  return lines.join('\r');
+}
+
 export class Simulator {
-  constructor() {
+  // dtcs: optional list of stored fault codes as byte pairs, e.g. [[0x01, 0x71], [0x03, 0x00]].
+  // test/driver.js uses it to check that a long, multi-line list of codes is read correctly.
+  constructor({ dtcs = [[0x01, 0x71]] } = {}) {
     // Remember when the "engine" started, so values can change over time.
     this.start = Date.now();
 
     // Stored fault codes, as raw byte pairs (the same format the car sends).
     // [0x01, 0x71] decodes to P0171; see decodeDtcBytes in pids.js.
-    this.dtcs = [[0x01, 0x71]];
+    this.dtcs = dtcs;
 
     // Self-test results since the codes were last cleared (PID 01, see decodeMonitorStatus
     // in pids.js). This car has finished every test except the evaporative system.
@@ -100,10 +128,11 @@ export class Simulator {
     }
 
     // ---- Mode 03: read stored fault codes -------------------------------------------
-    // Reply: "43" (0x40 + 3) followed by the code bytes. "43 00" means no codes.
+    // Reply: "43" (0x40 + 3), the number of codes (CAN cars send this), then the code
+    // bytes. "43 00" means no codes. 3 or more codes don't fit in one CAN frame, so
+    // canReply splits them over several lines.
     if (cmd === '03') {
-      if (!this.dtcs.length) return '43 00';
-      return '43 ' + this.dtcs.flat().map(hex).join(' ');   // [[1,0x71]] -> "43 01 71"
+      return canReply([0x43, this.dtcs.length, ...this.dtcs.flat()]); // [[1,0x71]] -> "43 01 01 71"
     }
 
     // ---- Mode 04: clear fault codes ---------------------------------------------------
@@ -117,10 +146,11 @@ export class Simulator {
 
     // ---- Mode 09 PID 02: VIN (vehicle identification number) ----------------------
     // The 17-character VIN is sent as ASCII codes: 'W' -> 0x57, etc.
-    // "49 02 01" = reply to mode 09, PID 02, message number 1.
+    // "49 02 01" = reply to mode 09, PID 02, message number 1. 20 bytes in total, so it
+    // comes back over several lines, like on a real CAN car.
     if (cmd === '0902') {
       const vin = 'WVWZZZ1KZ6W000001'; // made-up VIN in a realistic format
-      return '49 02 01 ' + [...vin].map((c) => hex(c.charCodeAt(0))).join(' ');
+      return canReply([0x49, 0x02, 0x01, ...[...vin].map((c) => c.charCodeAt(0))]);
     }
 
     // ---- Mode 01: live data -----------------------------------------------------------
