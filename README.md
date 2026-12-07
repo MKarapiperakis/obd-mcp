@@ -36,7 +36,7 @@ npm test
 
 `npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results. It should end with `all checks passed`.
 
-The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean) and one unfinished readiness self-test, so every feature can be tried at a desk.
+The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean) and one unfinished readiness self-test, so every feature can be tried at a desk. It answers the way a modern CAN car does, including long replies split over several lines (the VIN, or three or more fault codes).
 
 ## Connect it to Claude
 
@@ -108,9 +108,34 @@ Common diagnostic tasks, each a fixed sequence of readings plus what "normal" lo
 
 Text after a command is passed along, so `/obd:check-engine rough idle when cold` combines the workflow with your own description.
 
-The plugin also contains:
-- **`obd-diagnostics` skill**: the diagnostic method, normal ranges, fault-code families and safety rules. Claude loads it automatically whenever you ask about your car in your own words, so free-text questions follow the same method.
-- **`mechanic` agent**: for complex cases (intermittent faults, several codes, symptoms without codes). Ask *"use the mechanic agent to find out why my car hesitates"*.
+## What the Claude Code plugin contains
+
+Installing the `obd` plugin adds all of the following at once. Each part also has its own file in this repository, listed in the last column.
+
+| Part | Name | How you use it | File |
+|---|---|---|---|
+| MCP server | `obd` | Started automatically; gives Claude the [13 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
+| Commands (9) | `/obd:check-engine`, `/obd:health-check`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:emissions-ready` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
+| MCP prompts (9) | `check_engine`, `health_check`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `emissions_ready` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
+| Skill | `obd-diagnostics` | Loaded automatically when you ask about your car in your own words | `skills/obd-diagnostics/SKILL.md` |
+| Agent | `mechanic` | Ask for it by name, or Claude hands it a complex case. Listed under `/agents` | `agents/mechanic.md` |
+| Setting | Adapter (`target`) | Asked at install; change with `claude plugin configure obd`. Passed to the server as `OBD_TARGET` | `.claude-plugin/plugin.json` |
+| Marketplace | `obd-mcp` | Lets `/plugin install` find the plugin in this repository | `.claude-plugin/marketplace.json` |
+
+The plugin has no hooks, output styles or other components: nothing runs unless you or Claude call it.
+
+**Commands** are the ready-made workflows in the table above. Each is a Markdown file whose text becomes your message to Claude, with `$ARGUMENTS` replaced by whatever you typed after the command. They all start by making sure the adapter is connected, and they all follow the `obd-diagnostics` skill.
+
+**The `obd-diagnostics` skill** is Claude's reference for car questions. It contains:
+- the diagnostic method: connect first, start with readiness and fault codes, then read only the live data that tests a hypothesis, and combine readings rather than trusting one value
+- normal ranges for coolant, idle rpm, fuel trims, battery and charging voltage, engine load, intake air temperature, air flow and manifold pressure
+- how to read fault codes (P/C/B/U, generic vs manufacturer-specific, the common code families)
+- what readiness monitors mean, and why "all incomplete" is a red flag on a used car
+- safety rules: never clear codes without your explicit confirmation, never use it while driving, and stop driving for brakes, steering, airbags, overheating or a flashing check-engine light
+
+Claude loads it on its own whenever you ask about a warning light, a code, a noise, a smell, poor fuel economy, an inspection or a used car, even if you don't mention OBD. Free-text questions therefore follow the same method as the commands.
+
+**The `mechanic` agent** handles complex cases (an intermittent fault, several codes at once, symptoms without codes) in its own context, so your conversation only receives the conclusion. It forms hypotheses, chooses the readings that tell them apart, repeats readings cold and warm or at idle and 2500 rpm, and lists physical checks when the data can't decide. It never clears fault codes. It finishes with a short report: verdict and confidence, evidence with values, other possibilities, and next steps with urgency. Ask *"use the mechanic agent to find out why my car hesitates"*.
 
 ## Using a real car
 
@@ -219,7 +244,9 @@ Add an entry to `PIDS` in `src/pids.js` with the formula from the [OBD-II PID li
 
 | Problem | Try |
 |---|---|
-| `Timeout waiting for reply to ATZ` | Wrong port or wrong baud rate. Try `OBD_BAUD=9600` or `115200` |
+| `The adapter on COM5 did not respond correctly (Timeout waiting for reply to ATZ)` | Wrong port or wrong baud rate. Try `OBD_BAUD=9600` or `115200`. The server stays disconnected, so just call `connect` again |
+| `Connection to the adapter was lost` | The WiFi or Bluetooth link dropped, or the USB adapter was unplugged. Reconnect (rejoin the adapter's WiFi if needed) and call `connect` again |
+| One request timed out, the next is a few seconds slow | Expected: after a timeout the server stops the adapter and throws away its late answer (up to 2 s), so it can't be mistaken for the next reply |
 | Connects, but every value is `null` | Turn the ignition ON. Some older or non-EU cars use protocols cheap clones handle poorly |
 | First reading is very slow | Normal: the adapter is detecting the car's protocol, which can take 10+ seconds on clones |
 | `ECONNREFUSED` / timeout on `tcp://` | Make sure your computer is on the adapter's WiFi network |
