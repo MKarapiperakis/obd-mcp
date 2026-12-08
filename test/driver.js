@@ -165,6 +165,21 @@ console.log('Dropped connection');
   check(lost === 1, `'lost' event does not fire on disconnect()`);
 }
 
+// ---- Sensor names and cut-off replies ---------------------------------------------------
+console.log('Sensor names and short replies');
+{
+  // A reply cut short ("41 0C 1A": RPM needs two data bytes) must not decode to NaN.
+  const { elm } = await connected({ replies: { '010C': '41 0C 1A' } });
+  const rpm = await elm.readPid('rpm');
+  check(rpm.value === null && /unparsed/.test(rpm.note ?? ''), `a cut-off reply gives null with a note (${JSON.stringify(rpm)})`);
+  // Names built into every JS object must be unknown sensors, with a clear message.
+  for (const name of ['rmp', 'constructor', 'toString']) {
+    const err = await elm.readPid(name).then(() => null, (e) => e);
+    check(err && /Unknown sensor "/.test(err.message), `"${name}" is an unknown sensor (${err?.message})`);
+  }
+  check((await elm.readPid('0c')).name === 'rpm', 'a PID in lower case still works ("0c" = rpm)');
+}
+
 // ---- Two connect calls at the same time (auto-connect at startup + Claude's connect) -----
 console.log('Overlapping connects');
 {

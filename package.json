@@ -16,7 +16,7 @@
   "author": "Manos Karapiperakis",
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=20.11"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

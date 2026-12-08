@@ -18,7 +18,7 @@ You ──► Claude ──MCP (stdio)──► obd-mcp ──serial / WiFi─�
 
 ## What you need
 
-- **Node.js 20 or newer** to run from source or build. Check with `node --version`.
+- **Node.js 20.11 or newer** to run from source or build. Check with `node --version`.
 - **An ELM327 adapter** for a real car (not needed to try it, there's a built-in simulator):
   - **USB or Bluetooth Classic**: appears as a serial port (`COM5` on Windows, `/dev/rfcomm0` on Linux, `/dev/tty.OBDII` on macOS)
   - **WiFi**: usually reachable at `tcp://192.168.0.10:35000` once you join the adapter's WiFi network
@@ -34,7 +34,7 @@ npm install
 npm test
 ```
 
-`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, two overlapping connects and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
+`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, cut-off sensor replies, unknown sensor names, two overlapping connects and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results. It also checks that misspelled sensor names are caught, that a log stopped mid-reading doesn't leak into the next one, that a log with a cut-off last line can still be analysed, and that `analyse_log` refuses files outside the log folder. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
 
 The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean) and one unfinished readiness self-test, so every feature can be tried at a desk. It answers the way a modern CAN car does, including long replies split over several lines (the VIN, or three or more fault codes).
 
@@ -203,13 +203,13 @@ Notes:
 | `list_adapters` | Lists serial ports, plus connection hints for WiFi and Bluetooth |
 | `connect` / `disconnect` / `get_status` | Manage the adapter connection |
 | `list_sensors` | The sensor names this server can decode |
-| `read_live_data` | Current values: rpm, speed, temperatures, load, fuel trims, voltage, fuel level (or the sensors you name) |
+| `read_live_data` | Current values: rpm, speed, temperatures, load, fuel trims, voltage, fuel level (or the sensors you name). A misspelled name gets a note; the other sensors are still read |
 | `read_fault_codes` | Stored trouble codes such as `P0171`. Claude explains what they mean |
 | `read_readiness` | Check-engine light on/off, code count, and emissions readiness monitors (self-tests) |
 | `clear_fault_codes` | Clears codes and the check-engine light. Requires `confirm: true`; also resets readiness monitors |
 | `read_vehicle_info` | VIN and battery voltage |
-| `start_logging` / `stop_logging` | Record a drive to a JSONL file and get min/max/average per sensor |
-| `analyse_log` | Summarise a saved log (the most recent by default) |
+| `start_logging` / `stop_logging` | Record a drive to a JSONL file and get min/max/average per sensor. Unknown sensor names are refused at the start |
+| `analyse_log` | Summarise a saved log (the most recent by default). Only reads `.jsonl` files in the log folder; a line cut off by a crash is skipped and counted in `skipped_lines` |
 
 ## Project layout
 
@@ -248,6 +248,9 @@ Add an entry to `PIDS` in `src/pids.js` with the formula from the [OBD-II PID li
 | `Connection to the adapter was lost` | The WiFi or Bluetooth link dropped, or the USB adapter was unplugged. Reconnect (rejoin the adapter's WiFi if needed) and call `connect` again. A running drive log stops at that moment; `get_status` shows why, and `stop_logging` still returns what was recorded |
 | `The car did not answer the fault-code request` | The adapter answered but the car didn't (`UNABLE TO CONNECT`, `CAN ERROR`...), usually because the ignition is off. Turn it on and ask again. This is reported as an error on purpose: "no answer" must never look like "no fault codes" |
 | One request timed out, the next is a few seconds slow | Expected: after a timeout the server stops the adapter and throws away its late answer (up to 2 s), so it can't be mistaken for the next reply |
+| `Unknown sensor name(s): ...` from `start_logging`, or `unknown sensor name` notes in live data | A misspelled sensor. `list_sensors` shows the valid names (`rpm`, `coolant_temp`...) |
+| `Only drive logs (.jsonl files in ...) can be analysed` | `analyse_log` only reads logs in the log folder (`~/obd-mcp-logs`, or `OBD_MCP_LOG_DIR`). Pass the file name, or omit it for the newest log |
+| A value is `null` with `unparsed reply: ...` | The car's answer was cut short or not in the expected format. Read it again; if it keeps happening, that sensor isn't reliable on this car |
 | Connects, but every value is `null` | Turn the ignition ON. Some older or non-EU cars use protocols cheap clones handle poorly |
 | First reading is very slow | Normal: the adapter is detecting the car's protocol, which can take 10+ seconds on clones |
 | `ECONNREFUSED` / timeout on `tcp://` | Make sure your computer is on the adapter's WiFi network |

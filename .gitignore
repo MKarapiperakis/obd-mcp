@@ -158,3 +158,6 @@ vite.config.ts.timestamp-*
 
 # Built executable (step 7)
 dist/
+
+# Word lock files (created while the .docx guide is open)
+~$*

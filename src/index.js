@@ -80,11 +80,20 @@ const guard = (fn) => async (args) => {
   try { return await fn(args ?? {}); } catch (e) { return fail(`Error: ${e.message}`); }
 };
 
+// The names in a list that aren't sensors this server knows (typos such as "rmp").
+const unknownSensors = (names) => names.filter((n) => !Elm327.pidFor(n));
+
 // Read several sensors one after another and return them keyed by name:
 //   { rpm: { value: 790, unit: 'rpm' }, oil_temp: { value: null, note: 'not supported...' } }
+// An unknown name gets a note instead of failing the whole reading, so one typo doesn't
+// cost Claude the other sensors.
 async function snapshot(names) {
   const out = {};
   for (const n of names) {
+    if (!Elm327.pidFor(n)) {
+      out[n] = { value: null, note: 'unknown sensor name; call list_sensors for the valid names' };
+      continue;
+    }
     const r = await elm.readPid(n);
     out[r.name] = r.value === null ? { value: null, note: r.note } : { value: r.value, unit: r.unit };
   }
@@ -230,6 +239,13 @@ server.registerTool('start_logging', {
   },
 }, guard(async ({ interval_seconds = 2, sensors }) => {
   if (!elm.connected) throw new Error('Not connected.');
+  const pids = sensors?.length ? sensors : DEFAULT_SNAPSHOT;
+  // Check the names now. A typo would otherwise make every reading fail silently, and the
+  // user would only find an empty log after the drive.
+  const unknown = unknownSensors(pids);
+  if (unknown.length) {
+    throw new Error(`Unknown sensor name(s): ${unknown.join(', ')}. Call list_sensors for the valid names.`);
+  }
   stopLogging(); // only one log at a time
   interruptedLog = null; // a new log replaces any interrupted one
 
@@ -237,28 +253,35 @@ server.registerTool('start_logging', {
   const startedAt = new Date().toISOString();
   // File names can't contain ":" on Windows, so "10:00:00.000" becomes "10-00-00-000".
   const file = path.join(LOG_DIR, `drive-${startedAt.replace(/[:.]/g, '-')}.jsonl`);
-  const pids = sensors?.length ? sensors : DEFAULT_SNAPSHOT;
-  logger = { file, samples: [], pids, startedAt, busy: false };
+  // `log` is THIS recording. The timer below uses `log`, never the global `logger`: if the
+  // log is stopped and a new one started while a reading is in progress, that reading
+  // must not end up in the new log.
+  const log = { file, samples: [], pids, startedAt, busy: false };
+  logger = log;
 
   // setInterval runs the function every interval_seconds * 1000 milliseconds.
-  logger.timer = setInterval(async () => {
+  log.timer = setInterval(async () => {
     // If the previous snapshot is still running (slow adapter), skip this tick
     // instead of piling up requests.
-    if (!logger || logger.busy) return;
-    logger.busy = true;
+    if (log.busy) return;
+    log.busy = true;
     try {
       const data = await snapshot(pids);
+      // Stopped while we were reading: stop_logging has already returned its summary,
+      // so drop this reading rather than add it afterwards.
+      if (logger !== log) return;
       // Flatten { rpm: { value: 790, unit: 'rpm' } } to { rpm: 790 } to keep the file small.
       const row = {
         t: new Date().toISOString(),
         ...Object.fromEntries(Object.entries(data).map(([k, v]) => [k, v.value])),
       };
-      logger?.samples.push(row);                          // keep in memory for stop_logging's summary
+      log.samples.push(row);                               // keep in memory for stop_logging's summary
       fs.appendFileSync(file, JSON.stringify(row) + '\n'); // and save to disk
     } catch {
       // A single failed read (bumpy connection) shouldn't end the whole recording.
+    } finally {
+      log.busy = false;
     }
-    if (logger) logger.busy = false; // logger may have been stopped while we were reading
   }, interval_seconds * 1000);
 
   return json({ logging: true, file, sensors: pids, interval_seconds });
@@ -305,7 +328,7 @@ server.registerTool('stop_logging', { description: 'Stop recording and return mi
 
 // Works on any saved log, even from an earlier session, because it reads the file from disk.
 server.registerTool('analyse_log', {
-  description: 'Summarise a saved drive log (min/max/avg per sensor). Omit file to use the most recent log.',
+  description: 'Summarise a saved drive log (min/max/avg per sensor). file is a log file name (or path) in the drive-log folder; omit it to use the most recent log.',
   inputSchema: { file: z.string().optional() },
 }, guard(async ({ file }) => {
   if (!file) {
@@ -315,9 +338,27 @@ server.registerTool('analyse_log', {
     if (!files.length) throw new Error(`No logs in ${LOG_DIR}`);
     file = path.join(LOG_DIR, files.at(-1));
   }
+  // Only drive logs: a .jsonl file inside LOG_DIR. A bare name ("drive-....jsonl") is
+  // looked up in LOG_DIR. Anything else is refused, so the tool can't be used to read
+  // other files on the computer.
+  file = path.resolve(LOG_DIR, file);
+  const rel = path.relative(path.resolve(LOG_DIR), file);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !file.endsWith('.jsonl')) {
+    throw new Error(`Only drive logs (.jsonl files in ${LOG_DIR}) can be analysed.`);
+  }
   // Read the file, split into lines, skip empty ones, and parse each line as JSON.
-  const samples = fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  return json({ file, ...summarise(samples) });
+  // A line that isn't valid JSON (usually the last one, cut off by a crash while it was
+  // being written) is skipped and counted, so the rest of the drive can still be used.
+  let skipped = 0;
+  const samples = fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).flatMap((l) => {
+    try {
+      const row = JSON.parse(l);
+      if (row && typeof row === 'object' && !Array.isArray(row)) return [row];
+    } catch { /* counted below */ }
+    skipped++;
+    return [];
+  });
+  return json({ file, ...summarise(samples), ...(skipped && { skipped_lines: skipped }) });
 }));
 
 // =====================================================================================

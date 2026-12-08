@@ -22,6 +22,7 @@
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -107,6 +108,11 @@ check(rpm > 600 && rpm < 1000, `idle rpm should be 600-1000, got ${rpm}`);
 const some = await call('read_live_data', { sensors: ['rpm', 'oil_temp'] });
 check(some?.data?.oil_temp?.value === null, 'oil_temp should be null (unsupported)');
 
+// A misspelled name gets a note; the other sensors are still read.
+const typo = await call('read_live_data', { sensors: ['rpm', 'rmp'] });
+check(typo?.data?.rpm?.value > 0 && /unknown sensor/.test(typo?.data?.rmp?.note ?? ''),
+  'a misspelled sensor should get a note without losing the others');
+
 // ---- 5. Fault codes and vehicle info -------------------------------------------------
 const dtcs = await call('read_fault_codes');
 check(dtcs?.codes?.includes('P0171'), 'expected the simulator\'s P0171 code');
@@ -126,7 +132,41 @@ const log = await call('stop_logging');
 check(log?.samples >= 3, `expected at least 3 samples, got ${log?.samples}`);
 check(log?.stats?.rpm?.min > 0, 'log summary should include rpm stats');
 
-await call('analyse_log'); // reads the same log back from disk
+const fromDisk = await call('analyse_log'); // reads the same log back from disk
+check(fromDisk?.samples === log?.samples, 'analyse_log should read back the same number of samples');
+
+// A misspelled sensor must be refused at the start, not produce an empty log.
+await call('start_logging', { sensors: ['rpm', 'rmp'] }, { expectError: true });
+check((await call('get_status'))?.logging === false, 'a refused start_logging should not leave a log running');
+
+// Stop a log while a reading is in progress, then start another right away. The reading
+// in progress must not end up in the new log. The new log reads only speed, every 60 s,
+// so it has no samples of its own yet.
+await call('start_logging', { interval_seconds: 0.5, sensors: ['rpm', 'speed', 'coolant_temp', 'fuel_level', 'engine_load'] });
+await sleep(560); // the first reading (5 sensors) has started
+await call('stop_logging');
+await call('start_logging', { interval_seconds: 60, sensors: ['speed'] });
+await sleep(300);
+const fresh = await call('stop_logging');
+check(fresh?.samples === 0, `the new log should be empty, got ${fresh?.samples} sample(s)`);
+
+// A log whose last line was cut off (crash while writing) is still analysed.
+const logDir = path.join(os.tmpdir(), 'obd-mcp-test-logs');
+const cut = path.join(logDir, 'cut-off-test.jsonl');
+fs.writeFileSync(cut, '{"t":"a","rpm":800}\n{"t":"b","rpm":900}\n{"t":"c","rp');
+const cutLog = await call('analyse_log', { file: 'cut-off-test.jsonl' }); // a bare name is looked up in the log folder
+check(cutLog?.samples === 2 && cutLog?.skipped_lines === 1 && cutLog?.stats?.rpm?.max === 900,
+  'a cut-off last line should be skipped and counted, not fail the analysis');
+fs.rmSync(cut);
+
+// analyse_log only reads drive logs, not other files on the computer.
+// The outside file is a valid log, so only the folder check can refuse it.
+const outside = path.join(logDir, '..', 'obd-mcp-outside-test.jsonl');
+fs.writeFileSync(outside, '{"t":"a","rpm":800}\n');
+await call('analyse_log', { file: outside }, { expectError: true });
+await call('analyse_log', { file: '../obd-mcp-outside-test.jsonl' }, { expectError: true });
+fs.rmSync(outside);
+await call('analyse_log', { file: path.resolve('package.json') }, { expectError: true });
 
 // ---- 7. Clearing codes: the safeguard, then the real thing --------------------------
 // Without confirm: true, the call must be rejected before it reaches the car.

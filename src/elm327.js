@@ -311,14 +311,25 @@ export class Elm327 extends EventEmitter {
   }
 
   // -----------------------------------------------------------------------------------
+  // Find the PID for a sensor name ("rpm" -> "0C") or a PID ("0c" -> "0C").
+  // Returns null if it's neither. Object.hasOwn checks only the table's own entries, so
+  // a name such as "constructor" or "toString" (built into every JS object) isn't found.
+  // -----------------------------------------------------------------------------------
+  static pidFor(nameOrPid) {
+    if (typeof nameOrPid !== 'string') return null;
+    if (Object.hasOwn(PID_BY_NAME, nameOrPid)) return PID_BY_NAME[nameOrPid];
+    const pid = nameOrPid.toUpperCase();
+    return Object.hasOwn(PIDS, pid) ? pid : null;
+  }
+
+  // -----------------------------------------------------------------------------------
   // Read one live sensor (mode 01). Accepts a friendly name ("rpm") or a PID ("0C").
   // Returns { name, value, unit }, with value: null and a note if it can't be read.
   // -----------------------------------------------------------------------------------
   async readPid(nameOrPid) {
-    // "rpm" -> "0C" via the lookup table; "0c" (already a PID) passes through `??` unchanged.
-    const pid = (PID_BY_NAME[nameOrPid] ?? nameOrPid).toUpperCase();
+    const pid = Elm327.pidFor(nameOrPid);
+    if (!pid) throw new Error(`Unknown sensor "${nameOrPid}". Call list_sensors for the valid names.`);
     const def = PIDS[pid];
-    if (!def) throw new Error(`Unknown PID "${nameOrPid}"`);
 
     const reply = await this.send('01' + pid);
 
@@ -332,7 +343,9 @@ export class Elm327 extends EventEmitter {
     // one per line. Use the first line that is really "41 <our pid> ...".
     for (const line of reply.split('\n')) {
       const b = Elm327.#bytes(line);
-      if (b[0] === 0x41 && b[1] === parseInt(pid, 16)) {
+      // The line must also hold all the data bytes this PID uses. A cut-off reply
+      // ("41 0C 1A" for RPM, which needs 2) would otherwise decode to NaN.
+      if (b[0] === 0x41 && b[1] === parseInt(pid, 16) && b.length >= 2 + def.bytes) {
         // Skip "41" and the PID echo, take exactly as many data bytes as this PID uses,
         // and decode them with the formula from pids.js.
         return { name: def.name, value: def.decode(b.slice(2, 2 + def.bytes)), unit: def.unit };

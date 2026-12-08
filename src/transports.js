@@ -49,8 +49,13 @@ class TcpTransport extends EventEmitter {
     await new Promise((resolve, reject) => {
       t.sock = net.createConnection({ host, port }, resolve);
       t.sock.once('error', reject); // e.g. ECONNREFUSED, or the wrong WiFi network
-      // Don't hang forever if the adapter doesn't answer.
-      t.sock.setTimeout(10000, () => reject(new Error(`Timed out connecting to ${host}:${port}`)));
+      // Don't hang forever if the adapter doesn't answer. Destroy the socket too: if it
+      // kept trying and connected late, it would hold the adapter's only connection
+      // (most WiFi adapters accept one client) and block the user's next attempt.
+      t.sock.setTimeout(10000, () => {
+        t.sock.destroy();
+        reject(new Error(`Timed out connecting to ${host}:${port}`));
+      });
     });
 
     t.sock.setTimeout(0); // connected: turn the timeout off again (0 = no timeout)
