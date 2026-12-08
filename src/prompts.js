@@ -160,11 +160,42 @@ ${RULES}`,
     text: (a) => `I'm inspecting a used car before buying it. Look for problems and for signs that faults were hidden.
 
 1. ${CONNECT(a.target)}
-2. Call read_vehicle_info (VIN), read_fault_codes, read_readiness, and read_live_data with ["distance_since_codes_cleared", "distance_with_mil_on", "run_time_since_start", "coolant_temp", "rpm", "control_module_voltage", "short_term_fuel_trim_b1", "long_term_fuel_trim_b1"].
+2. Call read_vehicle_info (VIN), read_fault_codes, read_readiness, and read_live_data with ["distance_since_codes_cleared", "distance_with_mil_on", "run_time_since_start", "coolant_temp", "rpm", "control_module_voltage", "short_term_fuel_trim_b1", "long_term_fuel_trim_b1"]. Also read odometer and engine_run_time_total, ask me for the dashboard odometer reading, and check them against it (the mileage_check workflow gives the full table).
 3. Red flags to check: several readiness monitors incomplete, or distance_since_codes_cleared very low (under ~100 km), means the codes were cleared or the battery disconnected recently, possibly to hide a fault. Any distance_with_mil_on above 0 means it was driven with the light on.
 4. Decode what the VIN tells you (manufacturer, model year where possible) and ask me to compare it with the documents and the VIN plate on the car.
 5. Finish with a verdict: looks clean / ask the seller about X / walk away, with reasons.
 
+${RULES}`,
+  },
+  {
+    name: 'mileage_check',
+    title: 'Mileage check (rolled-back odometer?)',
+    description: 'Every distance and engine-time counter the car reports, in one table with each source explained, checked against the dashboard odometer.',
+    args: {
+      target,
+      dashboard: z.string().optional().describe('The dashboard odometer reading, e.g. "98500 km" or "61200 miles"'),
+    },
+    text: (a) => `I want to check whether this car's mileage is genuine.${a.dashboard ? `\nDashboard odometer reading: ${a.dashboard}` : ''}
+
+1. ${CONNECT(a.target)}
+2. ${a.dashboard ? 'Use the dashboard reading above.' : 'Ask me to read the odometer on the dashboard (and whether it shows km or miles) before going on. If I can\'t, continue and mark that row "not given".'}
+3. Call read_vehicle_info (the VIN's model year tells which counters this car can be expected to have), read_readiness, and read_live_data with ["odometer", "engine_run_time_total", "distance_since_codes_cleared", "time_since_codes_cleared", "warm_ups_since_codes_cleared", "distance_with_mil_on", "time_with_mil_on"].
+4. Print a table with one row per source, including the ones this car doesn't report ("not reported by this car"). Columns: Source, Value, Stored in, What it tells you. OBD always reports km; convert a reading in miles (1 mile = 1.609 km) and show both. Rows:
+   - Dashboard odometer (from me): instrument cluster; the number the buyer sees, and the one a rollback changes.
+   - ECU odometer (odometer, PID A6): engine computer, separate from the dashboard; mostly cars from about 2019 on.
+   - Total engine run time (engine_run_time_total, PID 7F): lifetime engine hours in the engine computer; not reset by clearing codes.
+   - Distance / time / warm-ups since codes cleared (PIDs 31, 4E, 30): reset by clearing codes or disconnecting the battery; show how long ago that happened.
+   - Distance / time with the check-engine light on (PIDs 21, 4D).
+   - Readiness monitors (read_readiness): all or most incomplete means a recent clear or battery disconnect.
+5. Print a second table of consistency checks. Columns: Check, Result (with the numbers), Status (OK / suspicious / can't check):
+   - ECU odometer vs dashboard: more than about 1 % apart (at least 100 km) is a strong sign one was changed. A match is not proof: some ECUs copy the dashboard value, and tampering tools can change both.
+   - Average speed = total km / engine run time: typical lifetime averages are 20-60 km/h. Below about 15 km/h means far more engine hours than the distance explains, unless the car idled a lot (taxi, delivery, police). Above about 90 km/h is also implausible.
+   - No partial counter (distance since codes cleared, distance with the light on) exceeds the total.
+   - The "since codes cleared" counters agree with each other (distance / time also gives a plausible average speed).
+   - Recent clear: distance since codes cleared under about 100 km, or most monitors incomplete. Common before a sale; it also hides earlier faults.
+6. Verdict: no inconsistencies found / inconsistencies found, possible tampering (say which) / not enough data. Always add that OBD data can't prove the mileage is genuine, and list the checks outside the car: service book and invoices, official inspection records, a vehicle-history report for the VIN, and wear (pedals, steering wheel, driver's seat, gear knob) compared with the claimed mileage.
+
+Describe what the data shows; don't accuse the seller.
 ${RULES}`,
   },
   {

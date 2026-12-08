@@ -340,15 +340,19 @@ export class Elm327 extends EventEmitter {
     }
 
     // A car can have several ECUs (engine, gearbox...) and more than one may answer,
-    // one per line. Use the first line that is really "41 <our pid> ...".
-    for (const line of reply.split('\n')) {
-      const b = Elm327.#bytes(line);
-      // The line must also hold all the data bytes this PID uses. A cut-off reply
+    // one message each. Use the first message that is really "41 <our pid> ...".
+    // #messages joins a long reply split over several lines (PID 7F, engine run time).
+    for (const { bytes: b } of Elm327.#messages(reply)) {
+      // The message must also hold all the data bytes this PID uses. A cut-off reply
       // ("41 0C 1A" for RPM, which needs 2) would otherwise decode to NaN.
       if (b[0] === 0x41 && b[1] === parseInt(pid, 16) && b.length >= 2 + def.bytes) {
         // Skip "41" and the PID echo, take exactly as many data bytes as this PID uses,
         // and decode them with the formula from pids.js.
-        return { name: def.name, value: def.decode(b.slice(2, 2 + def.bytes)), unit: def.unit };
+        const value = def.decode(b.slice(2, 2 + def.bytes));
+        // A decoder returns null when the car answered but says the value isn't available
+        // (PID 7F: the "total run time supported" bit is off).
+        if (value === null) return { name: def.name, value: null, unit: def.unit, note: 'not reported by this car' };
+        return { name: def.name, value, unit: def.unit };
       }
     }
     // Got something, but not what we expected. Pass it on so it can be investigated.

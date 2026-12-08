@@ -85,11 +85,15 @@ check(tools.length === 13, `expected 13 tools, got ${tools.length}`);
 // that includes the argument we pass.
 const { prompts } = await client.listPrompts();
 console.log('prompts:', prompts.map((p) => p.name).join(', '));
-check(prompts.length === 9, `expected 9 prompts, got ${prompts.length}`);
+check(prompts.length === 10, `expected 10 prompts, got ${prompts.length}`);
 const prompt = await client.getPrompt({ name: 'check_engine', arguments: { details: 'rough idle when cold' } });
 const promptText = prompt.messages[0]?.content?.text ?? '';
 check(promptText.includes('rough idle when cold') && promptText.includes('read_fault_codes'),
   'check_engine prompt should include the details and the tools to call');
+const mileagePrompt = await client.getPrompt({ name: 'mileage_check', arguments: { dashboard: '98500 km' } });
+const mileageText = mileagePrompt.messages[0]?.content?.text ?? '';
+check(mileageText.includes('98500 km') && mileageText.includes('engine_run_time_total') && !mileageText.includes('Ask me to read the odometer'),
+  'mileage_check prompt should use the dashboard reading given and read the lifetime counters');
 
 // ---- 2. Reading before connecting must fail with a helpful message --------------------
 await call('read_live_data', {}, { expectError: true });
@@ -112,6 +116,13 @@ check(some?.data?.oil_temp?.value === null, 'oil_temp should be null (unsupporte
 const typo = await call('read_live_data', { sensors: ['rpm', 'rmp'] });
 check(typo?.data?.rpm?.value > 0 && /unknown sensor/.test(typo?.data?.rmp?.note ?? ''),
   'a misspelled sensor should get a note without losing the others');
+
+// The counters the mileage check compares: the simulator's ECU odometer and engine hours
+// (98,450 km in 2,140 h = 46 km/h on average), and its "since codes cleared" counters.
+const mileage = await call('read_live_data', { sensors: ['odometer', 'engine_run_time_total', 'distance_since_codes_cleared', 'time_since_codes_cleared'] });
+check(mileage?.data?.odometer?.value === 98450.3 && mileage?.data?.engine_run_time_total?.value >= 2140
+  && mileage?.data?.distance_since_codes_cleared?.value === 4210 && mileage?.data?.time_since_codes_cleared?.value === 5520,
+  'mileage counters should be read through the server');
 
 // ---- 5. Fault codes and vehicle info -------------------------------------------------
 const dtcs = await call('read_fault_codes');

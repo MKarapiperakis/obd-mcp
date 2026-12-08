@@ -66,6 +66,11 @@ export const PIDS = {
   '21': { name: 'distance_with_mil_on', unit: 'km', bytes: 2, decode: ([a, b]) => 256 * a + b },
 
   '2F': { name: 'fuel_level', unit: '%', bytes: 1, decode: ([a]) => round(pct(a)) },
+
+  // How many times the engine warmed up (cold start to ~70 °C) since codes were cleared.
+  // Like PIDs 31 and 4E, it goes back to 0 when codes are cleared or the battery is disconnected.
+  '30': { name: 'warm_ups_since_codes_cleared', unit: 'count', bytes: 1, decode: ([a]) => a },
+
   '31': { name: 'distance_since_codes_cleared', unit: 'km', bytes: 2, decode: ([a, b]) => 256 * a + b },
   '33': { name: 'barometric_pressure', unit: 'kPa', bytes: 1, decode: ([a]) => a },
 
@@ -74,9 +79,35 @@ export const PIDS = {
 
   '46': { name: 'ambient_air_temp', unit: '°C', bytes: 1, decode: ([a]) => a - 40 },
 
+  // Engine running time with the check-engine light on, and since codes were cleared. Minutes.
+  '4D': { name: 'time_with_mil_on', unit: 'min', bytes: 2, decode: ([a, b]) => 256 * a + b },
+  '4E': { name: 'time_since_codes_cleared', unit: 'min', bytes: 2, decode: ([a, b]) => 256 * a + b },
+
   // Not every car supports every PID. Oil temp and fuel rate are often missing on older cars.
   '5C': { name: 'oil_temp', unit: '°C', bytes: 1, decode: ([a]) => a - 40 },
   '5E': { name: 'fuel_rate', unit: 'L/h', bytes: 2, decode: ([a, b]) => round((256 * a + b) / 20, 2) },
+
+  // ---- Lifetime counters, used by the mileage check ------------------------------------
+  // They are stored in the engine computer (ECU), not in the dashboard, so they can be
+  // compared with the dashboard odometer. Many cars, especially older ones, don't support them.
+
+  // Total engine running time. The full reply is 13 bytes: A says which of three counters
+  // are supported (bit 0 = total run time), then three 4-byte counters in seconds: total,
+  // idle, and PTO (power take-off, for trucks). Only A and the total are needed, so only
+  // the first 5 bytes are read. It doesn't fit in one CAN frame, so it arrives multi-frame.
+  '7F': {
+    name: 'engine_run_time_total', unit: 'h', bytes: 5,
+    // `* 2 ** 24` instead of `<< 24`: JavaScript's bit shifts work on signed 32-bit numbers,
+    // so a large counter would turn negative.
+    decode: ([a, b, c, d, e]) => (a & 1 ? round((b * 2 ** 24 + c * 2 ** 16 + d * 256 + e) / 3600) : null),
+  },
+
+  // Odometer as the ECU knows it, in 0.1 km steps. Added to the standard in the late 2010s,
+  // so mostly cars from about 2019 on report it.
+  'A6': {
+    name: 'odometer', unit: 'km', bytes: 4,
+    decode: ([a, b, c, d]) => round((a * 2 ** 24 + b * 2 ** 16 + c * 256 + d) / 10),
+  },
 };
 
 // Reverse lookup: friendly name -> PID hex. Lets Claude ask for "rpm" and we find "0C".

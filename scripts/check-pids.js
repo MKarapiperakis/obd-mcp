@@ -10,6 +10,10 @@ const cases = [
   ['0D', [0x32], 50],          // speed: 50 km/h
   ['06', [0x80], 0],           // fuel trim: 128 = 0%
   ['42', [0x36, 0xb0], 14],    // voltage: 14000 mV = 14 V
+  ['A6', [0x00, 0x0f, 0x05, 0xb7], 98450.3],  // odometer: (15*65536 + 5*256 + 183) / 10 km
+  ['A6', [0xff, 0x00, 0x00, 0x00], 427819008], // odometer: top byte set, must not turn negative
+  ['7F', [0x01, 0x00, 0x75, 0x8d, 0xc0], 2140], // run time: 7,704,000 s = 2140 h
+  ['7F', [0x00, 0x00, 0x75, 0x8d, 0x00], null], // run time: "supported" bit off -> null
 ];
 
 let failed = 0;

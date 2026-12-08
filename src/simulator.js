@@ -16,6 +16,8 @@
 // - has small random wobbles so live readings change between requests
 // - has one stored fault code, P0171 ("system too lean"), and fuel trims that match it
 // - has finished all its self-tests except one (readiness monitors, PID 01)
+// - has a consistent mileage history for the mileage check: 98,450 km on the ECU odometer,
+//   2,140 engine hours, and 4,210 km / 92 h / 37 warm-ups since its codes were last cleared
 //
 // Encoding is the reverse of pids.js: there we turn bytes into values (decode),
 // here we turn values into bytes (encode). If pids.js says  value = A - 40,
@@ -32,6 +34,11 @@ const hex = (n) => n.toString(16).toUpperCase().padStart(2, '0');
 //   v & 0xff = keep only the low 8 bits -> the "low" byte (B)
 // Example: 3120 -> [12, 48] because 256*12 + 48 = 3120
 const twoBytes = (v) => [v >> 8, v & 0xff];
+
+// The same for four bytes (odometer, engine run time), the reverse of
+// "a * 2**24 + b * 2**16 + c * 256 + d" in pids.js. Math.floor and % instead of >> and &,
+// because JavaScript's bit operators only work up to 2**31.
+const fourBytes = (v) => [Math.floor(v / 2 ** 24) % 256, Math.floor(v / 2 ** 16) % 256, Math.floor(v / 256) % 256, v % 256];
 
 // -------------------------------------------------------------------------------------
 // Format a reply the way an ELM327 prints it for a CAN car (protocol A6) with headers off.
@@ -62,7 +69,10 @@ function canReply(bytes) {
 export class Simulator {
   // dtcs: optional list of stored fault codes as byte pairs, e.g. [[0x01, 0x71], [0x03, 0x00]].
   // test/driver.js uses it to check that a long, multi-line list of codes is read correctly.
-  constructor({ dtcs = [[0x01, 0x71]] } = {}) {
+  // odometerKm / engineHours: the car's lifetime counters (PIDs A6 and 7F). The defaults
+  // fit together (98,450 km in 2,140 engine hours = 46 km/h on average). Pass null to
+  // simulate a car that doesn't report one.
+  constructor({ dtcs = [[0x01, 0x71]], odometerKm = 98450.3, engineHours = 2140 } = {}) {
     // Remember when the "engine" started, so values can change over time.
     this.start = Date.now();
 
@@ -75,8 +85,17 @@ export class Simulator {
     // Clearing codes (mode 04) resets all of them to "incomplete", like a real car.
     this.monitorsReset = false;
 
-    // Kilometres driven since the codes were last cleared (PID 31). Also reset by mode 04.
-    this.kmSinceClear = 4210;
+    // Counters since the codes were last cleared. All of them go back to 0 on mode 04.
+    this.kmSinceClear = 4210;        // PID 31, km
+    this.minutesSinceClear = 5520;   // PID 4E, engine-running minutes (92 h: 46 km/h on average)
+    this.warmUpsSinceClear = 37;     // PID 30
+    // How long the check-engine light has been on (since P0171 was stored). Also reset by 04.
+    this.kmWithMil = 62;             // PID 21, km
+    this.minutesWithMil = 85;        // PID 4D, minutes
+
+    // Lifetime counters (the mileage check compares them with the dashboard). Never reset.
+    this.odometerKm = odometerKm;    // PID A6
+    this.engineHours = engineHours;  // PID 7F
   }
 
   // -----------------------------------------------------------------------------------
@@ -140,7 +159,13 @@ export class Simulator {
     if (cmd === '04') {
       this.dtcs = [];
       this.monitorsReset = true;
+      // Clearing resets every "since codes cleared" and "with light on" counter, as on a
+      // real car. The lifetime counters (odometer, engine run time) are not affected.
       this.kmSinceClear = 0;
+      this.minutesSinceClear = 0;
+      this.warmUpsSinceClear = 0;
+      this.kmWithMil = 0;
+      this.minutesWithMil = 0;
       return '44';
     }
 
@@ -184,16 +209,26 @@ export class Simulator {
         '10': twoBytes(Math.round(s.maf * 100)),           // pids.js: (256A+B)/100
         '11': [Math.round((s.throttle * 255) / 100)],
         '1F': twoBytes(s.runtime),                         // pids.js: 256A+B
+        '21': twoBytes(this.kmWithMil),                    // pids.js: 256A+B
         '2F': [Math.round((s.fuel * 255) / 100)],
+        '30': [this.warmUpsSinceClear],
         '31': twoBytes(this.kmSinceClear),                 // pids.js: 256A+B
         '42': twoBytes(Math.round(s.voltage * 1000)),     // pids.js: (256A+B)/1000
+        '4D': twoBytes(this.minutesWithMil),
+        '4E': twoBytes(this.minutesSinceClear),
+        // A = 01: only the total run time is supported, then total / idle / PTO in seconds.
+        // The engine is running in the simulator, so the total grows with it.
+        '7F': this.engineHours === null ? null
+          : [0x01, ...fourBytes(Math.round(this.engineHours * 3600) + s.runtime), 0, 0, 0, 0, 0, 0, 0, 0],
+        'A6': this.odometerKm === null ? null : fourBytes(Math.round(this.odometerKm * 10)), // pids.js: /10
       }[pid];
 
       // A PID this car doesn't support (e.g. oil temp 5C). Real cars answer the same way.
       if (!encoded) return 'NO DATA';
 
-      // "41" (0x40 + 1) + the PID echoed back + the data bytes
-      return `41 ${pid} ` + encoded.map(hex).join(' ');
+      // "41" (0x40 + 1) + the PID echoed back + the data bytes. canReply prints it on one
+      // line, or over several for a long reply (PID 7F: 15 bytes), like a real CAN car.
+      return canReply([0x41, parseInt(pid, 16), ...encoded]);
     }
 
     // ELM327's reply to a command it doesn't understand.

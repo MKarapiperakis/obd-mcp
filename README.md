@@ -5,7 +5,7 @@ An MCP server that lets Claude read your car's sensors and fault codes through a
 Use it in three ways, all at the same time:
 
 - **Ask anything in your own words**: "my car shakes at idle, what could it be?"
-- **Pick a ready-made workflow** for the common cases: `/obd:check-engine`, `/obd:health-check`, `/obd:used-car-check`... (see [Workflows](#ready-made-workflows))
+- **Pick a ready-made workflow** for the common cases: `/obd:check-engine`, `/obd:health-check`, `/obd:used-car-check`, `/obd:mileage-check`... (see [Workflows](#ready-made-workflows))
 - **Hand a hard case to the `mechanic` agent**, which takes several rounds of readings and returns a diagnosis
 
 It's read-only by design. The only thing it can change is clearing fault codes, and that tool refuses to run without explicit confirmation.
@@ -34,9 +34,9 @@ npm install
 npm test
 ```
 
-`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, cut-off sensor replies, unknown sensor names, two overlapping connects and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results. It also checks that misspelled sensor names are caught, that a log stopped mid-reading doesn't leak into the next one, that a log with a cut-off last line can still be analysed, and that `analyse_log` refuses files outside the log folder. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
+`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, cut-off sensor replies, unknown sensor names, the mileage counters (including a multi-frame engine run time and what clearing codes resets), two overlapping connects and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results. It also checks that misspelled sensor names are caught, that a log stopped mid-reading doesn't leak into the next one, that a log with a cut-off last line can still be analysed, and that `analyse_log` refuses files outside the log folder. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
 
-The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean) and one unfinished readiness self-test, so every feature can be tried at a desk. It answers the way a modern CAN car does, including long replies split over several lines (the VIN, or three or more fault codes).
+The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean), one unfinished readiness self-test and a consistent mileage history (98,450 km on the ECU odometer, 2,140 engine hours), so every feature can be tried at a desk. It answers the way a modern CAN car does, including long replies split over several lines (the VIN, three or more fault codes, or the engine run time).
 
 ## Connect it to Claude
 
@@ -103,7 +103,8 @@ Common diagnostic tasks, each a fixed sequence of readings plus what "normal" lo
 | `/obd:fuel-trims [symptoms]` | `fuel_trims` | Lean / rich analysis from fuel trims and air flow |
 | `/obd:drive-log [what to look for]` | `drive_log` | Records a drive, analyses it once you're parked |
 | `/obd:clear-codes` | `clear_codes` | Records the codes, explains what clearing resets, asks for confirmation, clears and verifies |
-| `/obd:used-car-check [context]` | `used_car_check` | VIN, codes, readiness and distance since codes were cleared: spots recently hidden faults |
+| `/obd:used-car-check [context]` | `used_car_check` | VIN, codes, readiness, distance since codes were cleared and a quick mileage check: spots recently hidden faults |
+| `/obd:mileage-check [dashboard km]` | `mileage_check` | Every distance and engine-time counter the car reports (ECU odometer, engine hours, counters since codes were cleared) in one table, each source explained, checked against the dashboard odometer for signs of a rollback |
 | `/obd:emissions-ready [country]` | `emissions_ready` | Would it pass an OBD/emissions inspection now, and how to get the monitors ready |
 
 Text after a command is passed along, so `/obd:check-engine rough idle when cold` combines the workflow with your own description.
@@ -115,8 +116,8 @@ Installing the `obd` plugin adds all of the following at once. Each part also ha
 | Part | Name | How you use it | File |
 |---|---|---|---|
 | MCP server | `obd` | Started automatically; gives Claude the [13 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
-| Commands (9) | `/obd:check-engine`, `/obd:health-check`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:emissions-ready` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
-| MCP prompts (9) | `check_engine`, `health_check`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `emissions_ready` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
+| Commands (10) | `/obd:check-engine`, `/obd:health-check`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
+| MCP prompts (10) | `check_engine`, `health_check`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
 | Skill | `obd-diagnostics` | Loaded automatically when you ask about your car in your own words | `skills/obd-diagnostics/SKILL.md` |
 | Agent | `mechanic` | Ask for it by name, or Claude hands it a complex case. Listed under `/agents` | `agents/mechanic.md` |
 | Setting | Adapter (`target`) | Asked at install; change with `claude plugin configure obd`. Passed to the server as `OBD_TARGET` | `.claude-plugin/plugin.json` |
@@ -131,9 +132,10 @@ The plugin has no hooks, output styles or other components: nothing runs unless 
 - normal ranges for coolant, idle rpm, fuel trims, battery and charging voltage, engine load, intake air temperature, air flow and manifold pressure
 - how to read fault codes (P/C/B/U, generic vs manufacturer-specific, the common code families)
 - what readiness monitors mean, and why "all incomplete" is a red flag on a used car
+- how to check the mileage: compare the ECU's odometer and engine hours with the dashboard, and which counters can never exceed the total
 - safety rules: never clear codes without your explicit confirmation, never use it while driving, and stop driving for brakes, steering, airbags, overheating or a flashing check-engine light
 
-Claude loads it on its own whenever you ask about a warning light, a code, a noise, a smell, poor fuel economy, an inspection or a used car, even if you don't mention OBD. Free-text questions therefore follow the same method as the commands.
+Claude loads it on its own whenever you ask about a warning light, a code, a noise, a smell, poor fuel economy, an inspection, a used car or its mileage, even if you don't mention OBD. Free-text questions therefore follow the same method as the commands.
 
 **The `mechanic` agent** handles complex cases (an intermittent fault, several codes at once, symptoms without codes) in its own context, so your conversation only receives the conclusion. It forms hypotheses, chooses the readings that tell them apart, repeats readings cold and warm or at idle and 2500 rpm, and lists physical checks when the data can't decide. It never clears fault codes. It finishes with a short report: verdict and confidence, evidence with values, other possibilities, and next steps with urgency. Ask *"use the mechanic agent to find out why my car hesitates"*.
 

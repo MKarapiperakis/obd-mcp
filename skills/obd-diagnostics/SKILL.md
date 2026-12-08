@@ -13,7 +13,7 @@ The obd server reads the car; you do the reasoning. It returns raw facts (codes 
 2. **Start broad, then narrow.** `read_readiness` and `read_fault_codes` first, then only the live data that tests your hypotheses. Don't dump all sensors without a reason.
 3. **Combine readings.** A single value rarely proves anything. For example, a lean code is confirmed by positive fuel trims, and a vacuum leak is suggested when trims improve at higher rpm.
 4. **Report for a non-mechanic.** Plain language first, then detail. For every finding say: what it means, how sure you are, how urgent it is (safe to drive / get it checked soon / stop driving), and what the user can check themselves.
-5. **Match a workflow when one fits.** The `/obd:*` commands cover the common cases (check-engine, health-check, battery-check, warm-up-test, fuel-trims, drive-log, clear-codes, used-car-check, emissions-ready). For a free-text question, follow the closest one's steps.
+5. **Match a workflow when one fits.** The `/obd:*` commands cover the common cases (check-engine, health-check, battery-check, warm-up-test, fuel-trims, drive-log, clear-codes, used-car-check, mileage-check, emissions-ready). For a free-text question, follow the closest one's steps.
 
 ## Normal ranges (petrol engine, warm, at idle unless noted)
 
@@ -39,6 +39,15 @@ Diesels differ (no throttle vacuum, different trims); say when a rule doesn't ap
 ## Readiness monitors
 
 `read_readiness` returns `mil_on`, `dtc_count` and the monitors with `complete: true/false`. Everything incomplete means codes were cleared or the battery was disconnected recently: harmless after a repair, a red flag on a used car you're buying. Most emissions inspections allow at most one incomplete monitor (2001+ cars).
+
+## Mileage (rolled-back odometer)
+
+The dashboard odometer lives in the instrument cluster; the engine computer keeps its own counters. Compare them:
+
+- `odometer` (PID A6, mostly 2019+ cars) vs the dashboard: more than ~1 % (at least 100 km) apart is a strong sign of tampering. A match is not proof (some ECUs copy the dashboard value).
+- km ÷ `engine_run_time_total` (PID 7F) = lifetime average speed. 20–60 km/h is typical; below ~15 km/h suggests the km were reduced, unless the car idled a lot (taxi, delivery).
+- `distance_since_codes_cleared` and `distance_with_mil_on` can never exceed the total.
+- OBD reports km; convert miles (× 1.609). OBD can't prove the mileage is genuine: always point to service records, inspection records, a history report and physical wear. Describe what the data shows; don't accuse the seller.
 
 ## Safety rules
 

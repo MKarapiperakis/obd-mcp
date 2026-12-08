@@ -180,6 +180,42 @@ console.log('Sensor names and short replies');
   check((await elm.readPid('0c')).name === 'rpm', 'a PID in lower case still works ("0c" = rpm)');
 }
 
+// ---- Mileage counters (for /obd:mileage-check) ----------------------------------------
+console.log('Mileage counters');
+{
+  const { elm } = await connected();
+  const odo = await elm.readPid('odometer');
+  check(odo.value === 98450.3 && odo.unit === 'km', `ECU odometer (PID A6) read (${JSON.stringify(odo)})`);
+  // PID 7F is 15 bytes: it arrives as a multi-frame reply and must be joined first.
+  const hours = await elm.readPid('engine_run_time_total');
+  check(hours.value >= 2140 && hours.value < 2141, `engine run time (PID 7F, multi-frame) read (${JSON.stringify(hours)})`);
+  for (const [name, expected] of [['distance_since_codes_cleared', 4210], ['time_since_codes_cleared', 5520],
+    ['warm_ups_since_codes_cleared', 37], ['distance_with_mil_on', 62], ['time_with_mil_on', 85]]) {
+    const r = await elm.readPid(name);
+    check(r.value === expected, `${name} = ${expected} (${JSON.stringify(r)})`);
+  }
+  // Clearing codes resets the "since cleared" / "light on" counters, never the lifetime ones.
+  await elm.clearDtcs();
+  const after = {};
+  for (const n of ['distance_since_codes_cleared', 'time_since_codes_cleared', 'warm_ups_since_codes_cleared',
+    'distance_with_mil_on', 'time_with_mil_on', 'odometer']) after[n] = (await elm.readPid(n)).value;
+  check(after.distance_since_codes_cleared === 0 && after.time_since_codes_cleared === 0 && after.warm_ups_since_codes_cleared === 0
+    && after.distance_with_mil_on === 0 && after.time_with_mil_on === 0 && after.odometer === 98450.3,
+    `clearing codes resets the partial counters but not the odometer (${JSON.stringify(after)})`);
+}
+{
+  // An older car without the lifetime counters: null with a note, not an error.
+  const { elm } = await connected({ sim: new Simulator({ odometerKm: null, engineHours: null }) });
+  const odo = await elm.readPid('odometer');
+  const hours = await elm.readPid('engine_run_time_total');
+  check(odo.value === null && hours.value === null && odo.note && hours.note,
+    `a car without them reports null with a note (${JSON.stringify([odo, hours])})`);
+  // The car answers 7F but says total run time isn't supported (bit 0 of A off).
+  const { elm: e2 } = await connected({ replies: { '017F': '00F\r0: 41 7F 00 00 75 8D\r1: 00 00 00 00 00 00 00\r2: 00 00 00 00 00 00 00' } });
+  const off = await e2.readPid('engine_run_time_total');
+  check(off.value === null && /not reported/.test(off.note ?? ''), `7F with the "supported" bit off gives null (${JSON.stringify(off)})`);
+}
+
 // ---- Two connect calls at the same time (auto-connect at startup + Claude's connect) -----
 console.log('Overlapping connects');
 {
