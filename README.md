@@ -12,9 +12,7 @@ It's read-only by design. The only thing it can change is clearing fault codes, 
 
 For a full technical walkthrough (architecture, protocols, byte-level decoding, message traces and diagrams), see the Word document [`docs/obd-mcp-technical-guide.docx`](docs/obd-mcp-technical-guide.docx).
 
-```
-You ──► Claude ──MCP (stdio)──► obd-mcp ──serial / WiFi──► ELM327 adapter ──OBD-II──► car ECU
-```
+<img src="assets/system-overview.png" alt="Health check summary of items needing attention" width="700">
 
 ## What you need
 
