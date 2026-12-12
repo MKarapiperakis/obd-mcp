@@ -34,7 +34,7 @@ npm install
 npm test
 ```
 
-`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, cut-off sensor replies, unknown sensor names, the mileage counters (including a multi-frame engine run time and what clearing codes resets), two overlapping connects and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results, including setting the car model and exporting a report (with and without the readings appendix, and that a file name can't escape the report folder). It also checks that misspelled sensor names are caught, that a log stopped mid-reading doesn't leak into the next one, that a log with a cut-off last line can still be analysed, and that `analyse_log` refuses files outside the log folder. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
+`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, cut-off sensor replies, unknown sensor names, the mileage counters (including a multi-frame engine run time and what clearing codes resets), two overlapping connects and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results, including setting the car model and exporting a PDF report (in English and in another language, with and without the readings appendix, and that a file name can't escape the report folder). It also checks that misspelled sensor names are caught, that a log stopped mid-reading doesn't leak into the next one, that a log with a cut-off last line can still be analysed, and that `analyse_log` refuses files outside the log folder. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
 
 The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean), one unfinished readiness self-test and a consistent mileage history (98,450 km on the ECU odometer, 2,140 engine hours), so every feature can be tried at a desk. It answers the way a modern CAN car does, including long replies split over several lines (the VIN, three or more fault codes, or the engine run time).
 
@@ -106,7 +106,7 @@ Common diagnostic tasks, each a fixed sequence of readings plus what "normal" lo
 | `/obd:used-car-check [context]` | `used_car_check` | VIN, codes, readiness, distance since codes were cleared and a quick mileage check: spots recently hidden faults |
 | `/obd:mileage-check [dashboard km]` | `mileage_check` | Every distance and engine-time counter the car reports (ECU odometer, engine hours, counters since codes were cleared) in one table, each source explained, checked against the dashboard odometer for signs of a rollback |
 | `/obd:emissions-ready [country]` | `emissions_ready` | Would it pass an OBD/emissions inspection now, and how to get the monitors ready |
-| `/obd:export-report [file name / focus]` | `export_report` | Saves the conversation as a Markdown report: every question you asked with the answer, findings, actions taken, next steps, plus the raw readings of the session. Default folder `~/obd-mcp-reports` |
+| `/obd:export-report [file name / focus]` | `export_report` | Saves the conversation as a PDF report: every question you asked with the answer, a findings table with OK / watch / problem, actions taken, next steps, plus an appendix with the raw readings of the session. Default folder `~/obd-mcp-reports` |
 
 Text after a command is passed along, so `/obd:check-engine rough idle when cold` combines the workflow with your own description.
 
@@ -200,7 +200,8 @@ Notes:
 | `OBD_TARGET` | none | Connect automatically on start: `sim`, `COM5`, `/dev/rfcomm0`, `tcp://192.168.0.10:35000` |
 | `OBD_BAUD` | `38400` | Serial speed. Try `9600` or `115200` if connecting times out |
 | `OBD_MCP_LOG_DIR` | `~/obd-mcp-logs` | Where drive logs (`.jsonl`) are saved |
-| `OBD_MCP_REPORT_DIR` | `~/obd-mcp-reports` | Where exported conversation reports (`.md`) are saved |
+| `OBD_MCP_REPORT_DIR` | `~/obd-mcp-reports` | Where exported conversation reports (`.pdf`) are saved |
+| `OBD_MCP_PDF_FONT` / `OBD_MCP_PDF_FONT_BOLD` | a system font | A `.ttf` font for the PDF reports. By default Arial or Segoe UI (Windows), Arial (macOS), DejaVu / Liberation / Noto Sans (Linux) is embedded, so Greek and other non-Latin text prints correctly. Without any of them the report falls back to Helvetica, which only covers Western European letters |
 | `OBD_VEHICLE` | none | The car, in free text, e.g. `2015 VW Golf 1.4 TSI petrol`. Without it, Claude asks once (optional) |
 
 ## Tools Claude can use
@@ -217,7 +218,7 @@ Notes:
 | `read_vehicle_info` | VIN and battery voltage |
 | `start_logging` / `stop_logging` | Record a drive to a JSONL file and get min/max/average per sensor. Unknown sensor names are refused at the start |
 | `set_vehicle` | Remember the car (make, model, year, engine, fuel...) the user described. Shown by `get_status` and in reports |
-| `save_report` | Save a Markdown report Claude writes about the conversation, with a header (date, car, VIN, adapter) and an appendix of every reading taken in the session. Only writes `.md` files in the report folder |
+| `save_report` | Save a PDF report of the conversation. Claude fills in the summary, questions and answers, findings, actions and next steps; the server adds a header (date, car, VIN, adapter) and an appendix of every reading taken in the session. Only writes `.pdf` files in the report folder |
 | `analyse_log` | Summarise a saved log (the most recent by default). Only reads `.jsonl` files in the log folder; a line cut off by a crash is skipped and counted in `skipped_lines` |
 
 ## Project layout
@@ -229,6 +230,7 @@ src/transports.js    byte connections: serial (USB/Bluetooth), TCP (WiFi), simul
 src/elm327.js        adapter driver: command queue, setup, reply parsing
 src/index.js         MCP server and tool definitions
 src/prompts.js       ready-made workflows offered as MCP prompts
+src/report.js        PDF layout of the conversation report (pdfkit)
 test/driver.js       driver tests against a fake adapter (multi-line replies, timeouts, drops)
 test/smoke.js        end-to-end test through a real MCP client
 scripts/build-exe.js single-executable build

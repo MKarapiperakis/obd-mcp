@@ -38,7 +38,7 @@ import { Elm327 } from './elm327.js';
 import { listSerialPorts } from './transports.js';
 import { PIDS, DEFAULT_SNAPSHOT } from './pids.js';
 import { registerPrompts } from './prompts.js';
-import { writeReportPdf } from './report.js';
+import { writeReportPdf, DEFAULT_LABELS } from './report.js';
 
 // One driver for the whole server: there's one adapter, and every tool shares it.
 const elm = new Elm327();
@@ -429,13 +429,20 @@ server.registerTool('set_vehicle', {
   return json({ vehicle });
 }, 'set_vehicle'));
 
+// The date in the report's language, e.g. "12 December 2026 at 12:05" (en) or
+// "12. Dezember 2026 um 12:05" (de). An unknown language code falls back to English.
+function formatDate(date, language) {
+  const opts = { dateStyle: 'long', timeStyle: 'short' };
+  try { return date.toLocaleString(language || 'en-GB', opts); } catch { return date.toLocaleString('en-GB', opts); }
+}
+
 // Claude writes the report of the conversation (it is the only one that has seen it) as
 // structured fields; the server adds the facts it knows (date, car, VIN, adapter, the
 // raw readings) and lays everything out as a PDF the user can keep, print or send to a
 // mechanic (report.js).
 const reportText = z.string().trim().min(1).max(4000);
 server.registerTool('save_report', {
-  description: 'Save a report of this conversation as a PDF file and return its path. You write the content: a summary, every question the user asked in order with your answer, the findings, actions taken and next steps. Plain sentences; **bold** is allowed, no other Markdown. The server adds a header (date, car, VIN, adapter) and, unless include_readings is false, an appendix with the raw readings taken in this session.',
+  description: 'Save a report of this conversation as a PDF file and return its path. You write the content: a summary, every question the user asked in order with your answer, the findings, actions taken and next steps. Write it in the language the user has been using (or the one they ask for), and when that is not English pass language and labels, translating every label, so no English is left in the report. Plain sentences; **bold** is allowed, no other Markdown. The server adds a header (date, car, VIN, adapter) and, unless include_readings is false, an appendix with the raw readings taken in this session.',
   inputSchema: {
     summary: reportText.describe('3-5 sentences a non-mechanic understands: what was checked, what was found, how urgent it is'),
     qa: z.array(z.object({
@@ -451,11 +458,15 @@ server.registerTool('save_report', {
     actions: z.array(reportText).max(50).optional().describe('What changed the car or the session, e.g. codes cleared (which), drive logs recorded'),
     next_steps: z.array(reportText).max(50).optional().describe('Cheapest and most likely first'),
     open_questions: z.array(reportText).max(50).optional(),
-    title: z.string().trim().max(120).optional().describe('Report title. Default: "Car diagnostic report"'),
+    language: z.string().trim().regex(/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/).optional().describe('Language of the report as a BCP 47 code, e.g. "en", "el", "de", "pt-BR". Default "en". Sets the date format.'),
+    labels: z.object(Object.fromEntries(Object.entries(DEFAULT_LABELS).map(([k, v]) => [k, z.string().trim().min(1).max(200).optional().describe(v)])))
+      .optional().describe('The fixed texts of the report, translated into the report language. The description of each field is the English text. Keep {n} and {total} in page_of.'),
+    title: z.string().trim().max(120).optional().describe('Report title, in the report language. Default: labels.title'),
     file_name: z.string().max(100).optional().describe('File name without folder, e.g. "golf-check-engine". Default: obd-report-<date-time>.pdf'),
     include_readings: z.boolean().default(true).describe('Append the raw tool results of this session'),
   },
-}, guard(async ({ title, file_name, include_readings = true, ...report }) => {
+}, guard(async ({ title, language, labels = {}, file_name, include_readings = true, ...report }) => {
+  const L = { ...DEFAULT_LABELS, ...labels };
   const now = new Date();
   // Only a plain file name in REPORT_DIR: path.basename drops any folder part, and
   // characters Windows doesn't allow in file names are replaced.
@@ -471,13 +482,15 @@ server.registerTool('save_report', {
   const car = vehicle
     ? (vehicle.description ?? ['year', 'make', 'model', 'engine', 'fuel', 'transmission'].map((k) => vehicle[k]).filter(Boolean).join(' '))
       + (vehicle.notes ? ` (${vehicle.notes})` : '')
-    : 'not given';
+    : L.not_given;
   const meta = {
-    title: title || 'Car diagnostic report',
-    date: now.toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' }),
+    title: title || L.title,
+    date: formatDate(now, language),
     car,
-    vin: vin ?? 'not read',
-    adapter: adapter ? `${adapter.adapter}${adapter.protocol ? `, ${adapter.protocol}` : ''}` : 'not connected',
+    vin: vin ?? L.not_read,
+    adapter: adapter ? `${adapter.adapter}${adapter.protocol ? `, ${adapter.protocol}` : ''}` : L.not_connected,
+    language,
+    labels: L,
   };
 
   fs.mkdirSync(REPORT_DIR, { recursive: true });

@@ -12,8 +12,11 @@
 //   Actions taken, Next steps, Open questions   bullet lists
 //   Appendix      the raw readings of the session (optional)
 //
+// Language: the report is written in the user's language. Claude writes the content and
+// translates the fixed texts (DEFAULT_LABELS below); nothing is hardcoded to one language.
+//
 // Fonts: the PDF standard fonts (Helvetica...) only cover Western European letters. The
-// user may well write in Greek, Cyrillic..., so we embed a TrueType font that's already
+// report may be in any language (with any alphabet), so we embed a TrueType font that's already
 // on the computer (Arial / Segoe UI on Windows, Arial on macOS, DejaVu / Liberation /
 // Noto on Linux). Set OBD_MCP_PDF_FONT (and optionally OBD_MCP_PDF_FONT_BOLD) to a .ttf
 // file to choose another. Only when none is found do we fall back to Helvetica.
@@ -67,9 +70,27 @@ function pickFonts() {
 const MARGIN = 50;
 const COLOR = { text: '#1f2328', muted: '#59636e', rule: '#d0d7de', accent: '#0b5cad', head: '#f3f5f7' };
 const STATUS = {
-  ok: { label: 'OK', bg: '#dff3e4', fg: '#1a6b32' },
-  watch: { label: 'Watch', bg: '#fff4d6', fg: '#8a5a00' },
-  problem: { label: 'Problem', bg: '#fde2e1', fg: '#a4121b' },
+  ok: { bg: '#dff3e4', fg: '#1a6b32' },
+  watch: { bg: '#fff4d6', fg: '#8a5a00' },
+  problem: { bg: '#fde2e1', fg: '#a4121b' },
+};
+
+// Every fixed text in the report. The report is written in the user's language: Claude
+// writes the content in that language and passes translations of these labels (any it
+// leaves out stay in English). {n} and {total} in page_of are the page numbers.
+export const DEFAULT_LABELS = {
+  title: 'Car diagnostic report',
+  date: 'Date', car: 'Car', vin: 'VIN', adapter: 'Adapter',
+  not_given: 'not given', not_read: 'not read', not_connected: 'not connected',
+  summary: 'Summary',
+  qa: 'Questions and answers',
+  findings: 'Findings', finding: 'Finding', evidence: 'Evidence', status: 'Status', urgency: 'Urgency',
+  ok: 'OK', watch: 'Watch', problem: 'Problem',
+  actions: 'Actions taken', next_steps: 'Next steps', open_questions: 'Open questions',
+  appendix: 'Appendix: readings taken in this session',
+  appendix_note: 'The raw results of every reading, in order, exactly as the obd server returned them. Times are UTC.',
+  sensor: 'Sensor', value: 'Value', unit: 'Unit / note', failed: 'failed',
+  page_of: 'Page {n} of {total}',
 };
 
 // Drop Markdown that we don't render, so it doesn't show up as stray symbols.
@@ -142,24 +163,24 @@ function table(doc, header, rows, widths) {
 // -------------------------------------------------------------------------------------
 // The appendix: what the obd server actually returned, entry by entry.
 // -------------------------------------------------------------------------------------
-function appendix(doc, journal) {
+function appendix(doc, journal, L) {
   doc.addPage();
-  heading(doc, 'Appendix: readings taken in this session');
-  rich(doc, 'The raw results of every reading, in order, exactly as the obd server returned them. Times are UTC.', { size: 9.5, color: COLOR.muted });
+  heading(doc, L.appendix);
+  rich(doc, L.appendix_note, { size: 9.5, color: COLOR.muted });
 
   for (const e of journal) {
     keepRoom(doc, 50);
     const args = Object.keys(e.args ?? {}).length ? `  ${JSON.stringify(e.args)}` : '';
     doc.moveDown(0.3);
     doc.font('bold').fontSize(9.5).fillColor(COLOR.text)
-      .text(`${e.at.slice(11, 19)}  ${e.tool}${e.error ? '  (failed)' : ''}`, MARGIN, doc.y, { continued: !!args });
+      .text(`${e.at.slice(11, 19)}  ${e.tool}${e.error ? `  (${L.failed})` : ''}`, MARGIN, doc.y, { continued: !!args });
     if (args) doc.font('regular').fillColor(COLOR.muted).text(args);
     doc.moveDown(0.2);
 
     // Live data reads best as a table; anything else as indented JSON.
     const data = e.result?.data;
     if (e.tool === 'read_live_data' && data && typeof data === 'object') {
-      table(doc, ['Sensor', 'Value', 'Unit / note'],
+      table(doc, [L.sensor, L.value, L.unit],
         Object.entries(data).map(([k, v]) => [k, v?.value ?? '—', v?.unit ?? v?.note ?? '']), [0.4, 0.2, 0.4]);
     } else {
       const body = e.error ?? JSON.stringify(e.result, null, 2);
@@ -172,7 +193,7 @@ function appendix(doc, journal) {
 
 // "Page 2 of 5" and the title at the bottom of every page. Drawn at the end, when the
 // number of pages is known (bufferPages keeps every page open until then).
-function footers(doc, title) {
+function footers(doc, title, L) {
   const range = doc.bufferedPageRange();
   for (let i = range.start; i < range.start + range.count; i++) {
     doc.switchToPage(i);
@@ -181,7 +202,7 @@ function footers(doc, title) {
     const y = doc.page.height - 32;
     doc.font('regular').fontSize(8).fillColor(COLOR.muted);
     doc.text(title, MARGIN, y, { width: 300, lineBreak: false });
-    doc.text(`Page ${i + 1} of ${range.count}`, doc.page.width - MARGIN - 100, y, { width: 100, align: 'right', lineBreak: false });
+    doc.text(L.page_of.replace('{n}', i + 1).replace('{total}', range.count), doc.page.width - MARGIN - 100, y, { width: 100, align: 'right', lineBreak: false });
     doc.page.margins.bottom = bottom;
   }
 }
@@ -189,20 +210,22 @@ function footers(doc, title) {
 // -------------------------------------------------------------------------------------
 // The report
 //   file     where to write the PDF
-//   meta     { title, date, car, vin, adapter }
+//   meta     { title, date, car, vin, adapter, language, labels }  (labels: see DEFAULT_LABELS)
 //   report   { summary, qa: [{question, answer}], findings: [{finding, evidence, status, urgency}],
 //              actions: [], next_steps: [], open_questions: [] }
 //   journal  the readings for the appendix, or [] to leave it out
 // Resolves with { pages, font } once the file is completely written.
 // -------------------------------------------------------------------------------------
 export async function writeReportPdf(file, meta, report, journal = []) {
+  const L = { ...DEFAULT_LABELS, ...meta.labels };
   const fonts = pickFonts();
   const doc = new PDFDocument({
     size: 'A4',
     margin: MARGIN,
     bufferPages: true,
+    lang: meta.language || 'en', // tells screen readers and PDF viewers the report's language
     font: fonts.regular, // also the default font, so Helvetica is never loaded unless it's the fallback
-    info: { Title: meta.title, Author: 'obd-mcp', Subject: `Car diagnostic report${meta.car ? `: ${meta.car}` : ''}` },
+    info: { Title: meta.title, Author: 'obd-mcp', Subject: `obd-mcp${meta.car ? `: ${meta.car}` : ''}` },
   });
   doc.registerFont('regular', fonts.regular);
   doc.registerFont('bold', fonts.bold);
@@ -219,20 +242,20 @@ export async function writeReportPdf(file, meta, report, journal = []) {
   // ---- Header -----------------------------------------------------------------------
   doc.font('bold').fontSize(20).fillColor(COLOR.text).text(clean(meta.title), MARGIN, MARGIN);
   doc.moveDown(0.4);
-  const facts = [['Date', meta.date], ['Car', meta.car], ['VIN', meta.vin], ['Adapter', meta.adapter]];
+  const facts = [[L.date, meta.date], [L.car, meta.car], [L.vin, meta.vin], [L.adapter, meta.adapter]];
   for (const [label, value] of facts) {
     const y = doc.y;
-    doc.font('bold').fontSize(10).fillColor(COLOR.muted).text(label, MARGIN, y, { width: 70 });
-    doc.font('regular').fillColor(COLOR.text).text(value, MARGIN + 70, y, { width: doc.page.width - MARGIN * 2 - 70 });
+    doc.font('bold').fontSize(10).fillColor(COLOR.muted).text(label, MARGIN, y, { width: 80 });
+    doc.font('regular').fillColor(COLOR.text).text(value, MARGIN + 80, y, { width: doc.page.width - MARGIN * 2 - 80 });
     doc.moveDown(0.15);
   }
 
   // ---- Sections ---------------------------------------------------------------------
-  heading(doc, 'Summary');
+  heading(doc, L.summary);
   rich(doc, report.summary);
 
   if (report.qa?.length) {
-    heading(doc, 'Questions and answers');
+    heading(doc, L.qa);
     report.qa.forEach(({ question, answer }, i) => {
       keepRoom(doc, 50);
       rich(doc, `**${i + 1}. ${clean(question).replace(/\*\*/g, '')}**`, { gap: 2 });
@@ -241,22 +264,22 @@ export async function writeReportPdf(file, meta, report, journal = []) {
   }
 
   if (report.findings?.length) {
-    heading(doc, 'Findings');
-    table(doc, ['Finding', 'Evidence', 'Status', 'Urgency'], report.findings.map((f) => {
+    heading(doc, L.findings);
+    table(doc, [L.finding, L.evidence, L.status, L.urgency], report.findings.map((f) => {
       const s = STATUS[f.status] ?? STATUS.watch;
       return [clean(f.finding), clean(f.evidence),
-        { text: s.label, backgroundColor: s.bg, textColor: s.fg, font: { src: 'bold' } },
+        { text: L[f.status] ?? L.watch, backgroundColor: s.bg, textColor: s.fg, font: { src: 'bold' } },
         clean(f.urgency)];
-    }), [0.27, 0.38, 0.12, 0.23]);
+    }), [0.25, 0.33, 0.17, 0.25]);
   }
 
-  if (report.actions?.length) { heading(doc, 'Actions taken'); bullets(doc, report.actions); }
-  if (report.next_steps?.length) { heading(doc, 'Next steps'); bullets(doc, report.next_steps, true); }
-  if (report.open_questions?.length) { heading(doc, 'Open questions'); bullets(doc, report.open_questions); }
+  if (report.actions?.length) { heading(doc, L.actions); bullets(doc, report.actions); }
+  if (report.next_steps?.length) { heading(doc, L.next_steps); bullets(doc, report.next_steps, true); }
+  if (report.open_questions?.length) { heading(doc, L.open_questions); bullets(doc, report.open_questions); }
 
-  if (journal.length) appendix(doc, journal);
+  if (journal.length) appendix(doc, journal, L);
 
-  footers(doc, clean(meta.title));
+  footers(doc, clean(meta.title), L);
   const pages = doc.bufferedPageRange().count;
   doc.end();
   await done;

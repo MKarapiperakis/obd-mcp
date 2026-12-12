@@ -18,7 +18,7 @@ The obd server reads the car; you do the reasoning. It returns raw facts (codes 
 
 ## Exporting a report
 
-When the user wants a record of the conversation (for themselves, a mechanic or a seller), follow `/obd:export-report`: summarise the questions and answers in order, the findings, actions taken (codes cleared!) and next steps, then call `save_report` with that Markdown. The server adds the date, car, VIN and the raw readings of the session. Don't take new readings for the report.
+When the user wants a record of the conversation (for themselves, a mechanic or a seller), follow `/obd:export-report`: summarise the questions and answers in order, the findings, actions taken (codes cleared!) and next steps, then call `save_report` with those fields (plain sentences, **bold** allowed). Write it in the user's language, and for a language other than English also pass `language` and the translated `labels`, so no English is left in it. It saves a PDF and adds the date, car, VIN and the raw readings of the session. Don't take new readings for the report.
 
 ## Normal ranges (petrol engine, warm, at idle unless noted)
 

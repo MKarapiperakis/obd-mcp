@@ -218,10 +218,9 @@ await call('disconnect');
 const reportDir = path.join(os.tmpdir(), 'obd-mcp-test-reports');
 const reportBody = {
   summary: 'The engine runs **lean** (P0171). Safe to drive; get it checked soon.',
-  // Greek text: the report must embed a font that has these letters.
   qa: [
     { question: 'Why is the check-engine light on?', answer: 'Code **P0171**, system too lean (bank 1). Long-term fuel trim +9.4 %.' },
-    { question: 'Γιατί ανάβει η λυχνία;', answer: 'Φτωχό μείγμα (P0171). Πιθανή διαρροή κενού.' },
+    { question: 'Is the battery OK?', answer: '14.1 V running: the alternator is charging.' },
   ],
   findings: [
     { finding: 'Lean mixture', evidence: 'P0171, LTFT +9.4 %', status: 'watch', urgency: 'get it checked soon' },
@@ -239,6 +238,16 @@ check(pdf.subarray(0, 5).toString() === '%PDF-' && pdf.length > 5000, 'the repor
 if (process.platform === 'win32') check(!/Helvetica/.test(saved?.font ?? ''), `on Windows a system font should be embedded, got ${saved?.font}`);
 const short = await call('save_report', { ...reportBody, file_name: 'short-test', include_readings: false });
 check(short?.readings_included === 0 && short?.pages === 1, 'include_readings: false should leave out the appendix');
+check(fs.readFileSync(short.file, 'latin1').includes('/Lang (en)'), 'a report without a language should be marked English');
+
+// The report follows the user's language: Claude passes the language and the translated
+// fixed texts (here German). The language is recorded in the PDF.
+const german = await call('save_report', {
+  ...reportBody, file_name: 'german-test', include_readings: false, language: 'de',
+  labels: { title: 'Fahrzeug-Diagnosebericht', summary: 'Zusammenfassung', qa: 'Fragen und Antworten', page_of: 'Seite {n} von {total}' },
+});
+check(german?.pages === 1 && fs.readFileSync(german.file, 'latin1').includes('/Lang (de)'), 'a German report should be marked as German');
+await call('save_report', { ...reportBody, language: 'not a language' }, { expectError: true });
 await call('save_report', { qa: [] }, { expectError: true }); // the summary is required
 fs.rmSync(reportDir, { recursive: true, force: true });
 // ---- 9. A WiFi adapter that drops while a drive log is running -----------------------

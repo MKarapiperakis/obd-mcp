@@ -15,5 +15,6 @@ Export a report of this conversation about my car, using the obd-diagnostics ski
    - **Open questions** (open_questions): anything left undecided or not checked.
 
    Report facts as they were found; don't add new conclusions that weren't discussed.
+   Write the whole report in the language I have been using in this conversation, or in the one I ask for. If that isn't English, also pass language (e.g. "de") and labels with every fixed text translated, so nothing in the report is left in English.
 4. Call `save_report` with those fields. If my extra wishes above look like a file name, pass it as `file_name`. Keep `include_readings` true unless I asked for a short report.
 5. Tell me the path of the PDF, and show me the summary.

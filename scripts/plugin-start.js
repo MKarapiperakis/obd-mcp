@@ -20,9 +20,12 @@ import { pathToFileURL } from 'node:url';
 
 const root = path.resolve(import.meta.dirname, '..');
 
-// Is the MCP SDK installed? It's the first thing index.js imports, so it's a good test.
-if (!fs.existsSync(path.join(root, 'node_modules', '@modelcontextprotocol', 'sdk'))) {
-  console.error('[obd-mcp] first start: installing dependencies (npm install)...');
+// Is every dependency from package.json installed? Checking all of them (not just the
+// first) also covers an update that added one, such as pdfkit for the PDF reports.
+const { dependencies = {} } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const missing = Object.keys(dependencies).filter((d) => !fs.existsSync(path.join(root, 'node_modules', ...d.split('/'))));
+if (missing.length) {
+  console.error(`[obd-mcp] installing dependencies (${missing.join(', ')}) with npm install...`);
   // --omit=dev skips the build tools (esbuild, postject) the server doesn't need.
   // stdio: [stdin ignored, stdout -> stderr (fd 2), stderr -> stderr].
   execSync('npm install --omit=dev --no-audit --no-fund', { cwd: root, stdio: ['ignore', 2, 2] });
