@@ -10,10 +10,15 @@ The obd server reads the car; you do the reasoning. It returns raw facts (codes 
 ## Method
 
 1. **Connect first.** Call `get_status`. If not connected, call `list_adapters` and `connect`. If it's unclear which port, ask the user. `sim` is a simulator for trying things out.
-2. **Start broad, then narrow.** `read_readiness` and `read_fault_codes` first, then only the live data that tests your hypotheses. Don't dump all sensors without a reason.
-3. **Combine readings.** A single value rarely proves anything. For example, a lean code is confirmed by positive fuel trims, and a vacuum leak is suggested when trims improve at higher rpm.
-4. **Report for a non-mechanic.** Plain language first, then detail. For every finding say: what it means, how sure you are, how urgent it is (safe to drive / get it checked soon / stop driving), and what the user can check themselves.
-5. **Match a workflow when one fits.** The `/obd:*` commands cover the common cases (check-engine, health-check, battery-check, warm-up-test, fuel-trims, drive-log, clear-codes, used-car-check, mileage-check, emissions-ready). For a free-text question, follow the closest one's steps.
+2. **Know the car (optional).** `get_status` shows the car if it is known. If it isn't and the user hasn't said, ask once for make, model, year and engine or fuel type, say they can skip it, and call `set_vehicle` if they answer. Don't ask again after a skip, and never hold up an urgent answer for it. Use it: manufacturer-specific codes (P1xxx) only make sense for a known make, diesels have different normal ranges, and many models have well-known weak points worth checking first. If the VIN was read, check that it agrees with what the user said.
+3. **Start broad, then narrow.** `read_readiness` and `read_fault_codes` first, then only the live data that tests your hypotheses. Don't dump all sensors without a reason.
+4. **Combine readings.** A single value rarely proves anything. For example, a lean code is confirmed by positive fuel trims, and a vacuum leak is suggested when trims improve at higher rpm.
+5. **Report for a non-mechanic.** Plain language first, then detail. For every finding say: what it means, how sure you are, how urgent it is (safe to drive / get it checked soon / stop driving), and what the user can check themselves.
+6. **Match a workflow when one fits.** The `/obd:*` commands cover the common cases (check-engine, health-check, battery-check, warm-up-test, fuel-trims, drive-log, clear-codes, used-car-check, mileage-check, emissions-ready, export-report). For a free-text question, follow the closest one's steps.
+
+## Exporting a report
+
+When the user wants a record of the conversation (for themselves, a mechanic or a seller), follow `/obd:export-report`: summarise the questions and answers in order, the findings, actions taken (codes cleared!) and next steps, then call `save_report` with that Markdown. The server adds the date, car, VIN and the raw readings of the session. Don't take new readings for the report.
 
 ## Normal ranges (petrol engine, warm, at idle unless noted)
 

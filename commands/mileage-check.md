@@ -4,7 +4,7 @@ argument-hint: "[dashboard odometer reading, e.g. 98500 km or 61200 miles; optio
 ---
 I want to check whether this car's mileage is genuine, using the obd-diagnostics skill. Dashboard odometer reading (may be empty): $ARGUMENTS
 
-1. Make sure the adapter is connected (`get_status`, then `connect` if needed).
+1. Make sure the adapter is connected (`get_status`, then `connect` if needed). Then, if `get_status` reports no vehicle and I haven't said which car this is, ask me once for the make, model, year and engine (optional: I can skip); if I answer, call `set_vehicle`, and take the car into account throughout.
 2. If no dashboard reading was given above, ask me to read the odometer on the dashboard (and whether it shows km or miles) before going on. If I can't, continue and mark that row "not given".
 3. Call `read_vehicle_info` (the VIN's model year tells which counters this car can be expected to have), `read_readiness`, and `read_live_data` with `["odometer", "engine_run_time_total", "distance_since_codes_cleared", "time_since_codes_cleared", "warm_ups_since_codes_cleared", "distance_with_mil_on", "time_with_mil_on"]`.
 4. Print a table with one row per source, **including the ones this car doesn't report** (value: "not reported by this car"). Columns: **Source**, **Value**, **Stored in**, **What it tells you**. OBD always reports km; if the dashboard is in miles, convert it (1 mile = 1.609 km) and show both.

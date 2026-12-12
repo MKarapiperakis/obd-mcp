@@ -41,6 +41,8 @@ const transport = new StdioClientTransport({
     // Write test logs to the temp folder, not your real ~/obd-mcp-logs.
     OBD_MCP_LOG_DIR: path.join(os.tmpdir(), 'obd-mcp-test-logs'),
     OBD_TARGET: '', // ignore any auto-connect setting you might have; the test connects itself
+    OBD_VEHICLE: '', // and any car setting: the test sets the car itself
+    OBD_MCP_REPORT_DIR: path.join(os.tmpdir(), 'obd-mcp-test-reports'),
   },
 });
 const client = new Client({ name: 'smoke-test', version: '1' });
@@ -79,17 +81,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- 1. The server lists all its tools ----------------------------------------------
 const { tools } = await client.listTools();
 console.log('tools:', tools.map((t) => t.name).join(', '));
-check(tools.length === 13, `expected 13 tools, got ${tools.length}`);
+check(tools.length === 15, `expected 15 tools, got ${tools.length}`);
 
 // ...and its ready-made workflows (prompts.js). Fetch one to check it builds a message
 // that includes the argument we pass.
 const { prompts } = await client.listPrompts();
 console.log('prompts:', prompts.map((p) => p.name).join(', '));
-check(prompts.length === 10, `expected 10 prompts, got ${prompts.length}`);
+check(prompts.length === 11, `expected 11 prompts, got ${prompts.length}`);
 const prompt = await client.getPrompt({ name: 'check_engine', arguments: { details: 'rough idle when cold' } });
 const promptText = prompt.messages[0]?.content?.text ?? '';
 check(promptText.includes('rough idle when cold') && promptText.includes('read_fault_codes'),
   'check_engine prompt should include the details and the tools to call');
+check(promptText.includes('set_vehicle') && promptText.includes('optional'),
+  'without a car, the prompt should ask for it once, as optional');
+const carPrompt = await client.getPrompt({ name: 'health_check', arguments: { vehicle: '2015 VW Golf 1.4 TSI' } });
+const carText = carPrompt.messages[0]?.content?.text ?? '';
+check(carText.includes('2015 VW Golf 1.4 TSI') && !carText.includes('ask me once'),
+  'with a car given, the prompt should use it and not ask for it');
+const reportPrompt = await client.getPrompt({ name: 'export_report', arguments: { file_name: 'golf-report' } });
+const reportText = reportPrompt.messages[0]?.content?.text ?? '';
+check(reportText.includes('save_report') && reportText.includes('golf-report') && reportText.includes('Questions and answers'),
+  'export_report prompt should ask for the Q&A and call save_report with the file name');
 const mileagePrompt = await client.getPrompt({ name: 'mileage_check', arguments: { dashboard: '98500 km' } });
 const mileageText = mileagePrompt.messages[0]?.content?.text ?? '';
 check(mileageText.includes('98500 km') && mileageText.includes('engine_run_time_total') && !mileageText.includes('Ask me to read the odometer'),
@@ -101,6 +113,14 @@ await call('read_live_data', {}, { expectError: true });
 // ---- 3. Connect to the simulator ---------------------------------------------------
 const conn = await call('connect', { target: 'sim' });
 check(conn?.adapter?.includes('ELM327'), 'adapter version missing');
+check(conn?.vehicle === null && /optional/i.test(conn?.vehicle_hint ?? ''), 'connect should say the car is unknown, with a hint to ask');
+
+// ---- 3b. The car model (optional) ---------------------------------------------------
+await call('set_vehicle', {}, { expectError: true }); // nothing given
+await call('set_vehicle', { make: 'Volkswagen', model: 'Golf', year: '2015', engine: '1.4 TSI', fuel: 'petrol' });
+const withCar = await call('get_status');
+check(withCar?.vehicle?.model === 'Golf' && withCar?.vehicle?.source === 'user' && !withCar?.vehicle_hint,
+  'get_status should report the car once set_vehicle was called');
 
 // ---- 4. Live data -------------------------------------------------------------------
 const live = await call('read_live_data');
@@ -194,6 +214,33 @@ check(readyAfter?.mil_on === false && readyAfter?.incomplete?.length === readyAf
 // ---- 8. Disconnect ------------------------------------------------------------------
 await call('disconnect');
 
+// ---- 8b. Export a PDF report of the session (after disconnecting: still has the adapter) --
+const reportDir = path.join(os.tmpdir(), 'obd-mcp-test-reports');
+const reportBody = {
+  summary: 'The engine runs **lean** (P0171). Safe to drive; get it checked soon.',
+  // Greek text: the report must embed a font that has these letters.
+  qa: [
+    { question: 'Why is the check-engine light on?', answer: 'Code **P0171**, system too lean (bank 1). Long-term fuel trim +9.4 %.' },
+    { question: 'Γιατί ανάβει η λυχνία;', answer: 'Φτωχό μείγμα (P0171). Πιθανή διαρροή κενού.' },
+  ],
+  findings: [
+    { finding: 'Lean mixture', evidence: 'P0171, LTFT +9.4 %', status: 'watch', urgency: 'get it checked soon' },
+    { finding: 'Charging', evidence: '14.1 V running', status: 'ok', urgency: 'none' },
+  ],
+  actions: ['Fault code P0171 cleared after confirmation.'],
+  next_steps: ['Listen for a vacuum hiss at idle.', 'Clean the MAF sensor.'],
+};
+// A file name with a folder part must stay inside the report folder.
+const saved = await call('save_report', { ...reportBody, file_name: '../escape-test.md' });
+check(saved?.file === path.join(reportDir, 'escape-test.pdf'), `report should be saved as escape-test.pdf in the report folder, got ${saved?.file}`);
+check(saved?.readings_included > 5 && saved?.pages >= 2, 'the report should include the readings of the session, on extra pages');
+const pdf = saved?.file && fs.existsSync(saved.file) ? fs.readFileSync(saved.file) : Buffer.alloc(0);
+check(pdf.subarray(0, 5).toString() === '%PDF-' && pdf.length > 5000, 'the report should be a PDF file');
+if (process.platform === 'win32') check(!/Helvetica/.test(saved?.font ?? ''), `on Windows a system font should be embedded, got ${saved?.font}`);
+const short = await call('save_report', { ...reportBody, file_name: 'short-test', include_readings: false });
+check(short?.readings_included === 0 && short?.pages === 1, 'include_readings: false should leave out the appendix');
+await call('save_report', { qa: [] }, { expectError: true }); // the summary is required
+fs.rmSync(reportDir, { recursive: true, force: true });
 // ---- 9. A WiFi adapter that drops while a drive log is running -----------------------
 // A fake WiFi adapter on a local TCP port, answering through the simulator. The server
 // connects with tcp://, starts a log, then the "adapter" hangs up. The log must stop,

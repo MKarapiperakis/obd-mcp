@@ -38,6 +38,7 @@ import { Elm327 } from './elm327.js';
 import { listSerialPorts } from './transports.js';
 import { PIDS, DEFAULT_SNAPSHOT } from './pids.js';
 import { registerPrompts } from './prompts.js';
+import { writeReportPdf } from './report.js';
 
 // One driver for the whole server: there's one adapter, and every tool shares it.
 const elm = new Elm327();
@@ -52,6 +53,34 @@ let logger = null;
 // A log that stopped because the connection dropped, kept so that stop_logging can still
 // return what was recorded and get_status can say why it stopped. Shape: logger + stoppedAt.
 let interruptedLog = null;
+
+// Where exported conversation reports are saved (save_report). Override with
+// OBD_MCP_REPORT_DIR; default is a folder in your home directory.
+const REPORT_DIR = process.env.OBD_MCP_REPORT_DIR || path.join(os.homedir(), 'obd-mcp-reports');
+
+// The car being diagnosed, as the user described it: { make, model, year, engine, fuel, ... }
+// or null when unknown. Optional: the readings work without it, but the make and engine
+// change how codes and values are read (manufacturer codes, diesel vs petrol ranges,
+// known issues of a model). Set by set_vehicle, or at startup from OBD_VEHICLE (the
+// plugin's "Car" setting), a free-text description such as "2015 VW Golf 1.4 TSI petrol".
+let vehicle = process.env.OBD_VEHICLE?.trim()
+  ? { description: process.env.OBD_VEHICLE.trim(), source: 'config' }
+  : null;
+
+// What get_status / connect say about the car, so every workflow sees it at its first step.
+const vehicleStatus = () => vehicle
+  ? { vehicle }
+  : {
+    vehicle: null,
+    vehicle_hint: 'Car model unknown. Optionally ask the user once for make, model, year and engine/fuel type (it sharpens the diagnosis: manufacturer-specific codes, diesel vs petrol ranges, known issues of the model), say they can skip it, and call set_vehicle if they answer. If they skip, continue without it and do not ask again.',
+  };
+
+// A record of what was read in this session, for save_report's "readings" appendix: the
+// raw tool results, so the report shows the real numbers and not only Claude's summary.
+// Shape of an entry: { at, tool, args, result } or { at, tool, args, error }.
+// Capped, so a long session can't grow memory without limit.
+const journal = [];
+const JOURNAL_MAX = 300;
 
 // The connection dropped by itself (WiFi / Bluetooth lost, adapter unplugged). Stop the
 // drive log: otherwise its timer would keep running, every reading would fail silently,
@@ -76,8 +105,20 @@ const fail = (msg) => ({ content: [{ type: 'text', text: msg }], isError: true }
 
 // Wraps a handler so any thrown error becomes a fail() result instead of crashing the
 // server. `args ?? {}` because tools without inputs may receive undefined.
-const guard = (fn) => async (args) => {
-  try { return await fn(args ?? {}); } catch (e) { return fail(`Error: ${e.message}`); }
+// With a tool name, the call and its result are also added to the session journal
+// (readings, codes, clears...), which save_report can append to an exported report.
+const guard = (fn, name) => async (args) => {
+  let result;
+  try { result = await fn(args ?? {}); } catch (e) { result = fail(`Error: ${e.message}`); }
+  if (name) {
+    const text = result.content[0].text;
+    const entry = { at: new Date().toISOString(), tool: name, args: args ?? {} };
+    if (result.isError) entry.error = text;
+    else { try { entry.result = JSON.parse(text); } catch { entry.result = text; } }
+    journal.push(entry);
+    if (journal.length > JOURNAL_MAX) journal.shift(); // drop the oldest
+  }
+  return result;
 };
 
 // The names in a list that aren't sensors this server knows (typos such as "rmp").
@@ -132,7 +173,7 @@ server.registerTool('connect', {
   },
 }, guard(async ({ target, baud_rate }) =>
   // `...` spreads the info object's fields into this one: { connected, adapter, protocol, target }
-  json({ connected: true, ...(await elm.connect(target, baud_rate)) })));
+  json({ connected: true, ...(await elm.connect(target, baud_rate)), ...vehicleStatus() }), 'connect'));
 
 server.registerTool('disconnect', { description: 'Disconnect from the adapter.' },
   guard(async () => {
@@ -146,6 +187,7 @@ server.registerTool('get_status', { description: 'Connection status, adapter inf
     connected: elm.connected,
     ...elm.info,
     logging: logger ? { file: logger.file, samples: logger.samples.length, since: logger.startedAt } : false,
+    ...vehicleStatus(),
     // Present only after a log was stopped by a dropped connection (until stop_logging collects it).
     ...(interruptedLog && {
       logging_stopped: {
@@ -174,7 +216,7 @@ server.registerTool('read_live_data', {
   at: new Date().toISOString(), // timestamp, so Claude can compare readings over time
   // `sensors?.length` is falsy for both "not given" and "empty list" -> use the default set
   data: await snapshot(sensors?.length ? sensors : DEFAULT_SNAPSHOT),
-})));
+}), 'read_live_data'));
 
 // The description tells Claude to explain the codes. The server only returns "P0171";
 // the meaning comes from Claude's own knowledge.
@@ -183,7 +225,7 @@ server.registerTool('read_fault_codes', {
 }, guard(async () => {
   const codes = await elm.readDtcs();
   return json({ count: codes.length, codes });
-}));
+}, 'read_fault_codes'));
 
 // Mode 01 PID 01: check-engine light, code count and readiness monitors (self-tests).
 // Answers "is the light on?", "will it pass an emissions inspection?" and, for a used
@@ -194,7 +236,7 @@ server.registerTool('read_readiness', {
   const status = await elm.readMonitorStatus();
   if (!status) throw new Error('The car did not answer the readiness request (mode 01 PID 01).');
   return json(status);
-}));
+}, 'read_readiness'));
 
 // The only tool that changes anything in the car, so it has two safety nets:
 // 1. The description tells Claude to only use it when the user explicitly asks.
@@ -203,14 +245,14 @@ server.registerTool('read_readiness', {
 server.registerTool('clear_fault_codes', {
   description: 'Clear stored fault codes and turn off the check-engine light. This also resets emissions readiness monitors. Only call after the user explicitly asks, and pass confirm: true. Engine should be OFF, ignition ON.',
   inputSchema: { confirm: z.literal(true) },
-}, guard(async () => json({ cleared: await elm.clearDtcs() })));
+}, guard(async () => json({ cleared: await elm.clearDtcs() }), 'clear_fault_codes'));
 
 // The VIN read is allowed to fail (some cars don't support it) without losing the voltage.
 server.registerTool('read_vehicle_info', { description: 'Read the VIN and battery voltage at the OBD port.' },
   guard(async () => json({
     vin: await elm.readVin().catch(() => null),
     battery_voltage: await elm.batteryVoltage(),
-  })));
+  }), 'read_vehicle_info'));
 
 // =====================================================================================
 // Drive logging: record sensors every N seconds while you drive, review it parked.
@@ -285,7 +327,7 @@ server.registerTool('start_logging', {
   }, interval_seconds * 1000);
 
   return json({ logging: true, file, sensors: pids, interval_seconds });
-}));
+}, 'start_logging'));
 
 // Turn a list of samples into min/max/average per sensor, which is what Claude needs to
 // spot problems ("coolant peaked at 112 °C") without reading thousands of rows.
@@ -324,7 +366,7 @@ server.registerTool('stop_logging', { description: 'Stop recording and return mi
       });
     }
     return json({ logging: false, note: 'No log was running.' });
-  }));
+  }, 'stop_logging'));
 
 // Works on any saved log, even from an earlier session, because it reads the file from disk.
 server.registerTool('analyse_log', {
@@ -359,8 +401,91 @@ server.registerTool('analyse_log', {
     return [];
   });
   return json({ file, ...summarise(samples), ...(skipped && { skipped_lines: skipped }) });
-}));
+}, 'analyse_log'));
 
+// =====================================================================================
+// The car and the report
+// =====================================================================================
+
+// Optional: which car this is. The user gives it in their own words; Claude fills in the
+// fields it understood. Every field is optional, but at least one must be given.
+const vehicleText = z.string().trim().min(1).max(200).optional();
+server.registerTool('set_vehicle', {
+  description: 'Remember which car is being diagnosed (make, model, year, engine, fuel type...), as the user described it. Optional: ask once, accept a skip. Use it to interpret codes and readings (manufacturer-specific codes, diesel vs petrol ranges, known issues of the model). Replaces any car set before.',
+  inputSchema: {
+    make: vehicleText.describe('e.g. Volkswagen'),
+    model: vehicleText.describe('e.g. Golf'),
+    year: vehicleText.describe('Model year, e.g. 2015'),
+    engine: vehicleText.describe('e.g. 1.4 TSI, 2.0 TDI'),
+    fuel: vehicleText.describe('petrol, diesel, hybrid, LPG...'),
+    transmission: vehicleText.describe('manual or automatic'),
+    notes: z.string().trim().min(1).max(500).optional().describe('Anything else the user said about the car, e.g. "imported, LPG conversion"'),
+  },
+}, guard(async (car) => {
+  // Keep only the fields given (zod has already trimmed them).
+  const given = Object.fromEntries(Object.entries(car).filter(([, v]) => v));
+  if (!Object.keys(given).length) throw new Error('Give at least one detail (make, model, year, engine, fuel...).');
+  vehicle = { ...given, source: 'user' };
+  return json({ vehicle });
+}, 'set_vehicle'));
+
+// Claude writes the report of the conversation (it is the only one that has seen it) as
+// structured fields; the server adds the facts it knows (date, car, VIN, adapter, the
+// raw readings) and lays everything out as a PDF the user can keep, print or send to a
+// mechanic (report.js).
+const reportText = z.string().trim().min(1).max(4000);
+server.registerTool('save_report', {
+  description: 'Save a report of this conversation as a PDF file and return its path. You write the content: a summary, every question the user asked in order with your answer, the findings, actions taken and next steps. Plain sentences; **bold** is allowed, no other Markdown. The server adds a header (date, car, VIN, adapter) and, unless include_readings is false, an appendix with the raw readings taken in this session.',
+  inputSchema: {
+    summary: reportText.describe('3-5 sentences a non-mechanic understands: what was checked, what was found, how urgent it is'),
+    qa: z.array(z.object({
+      question: reportText.describe('The user\'s question or request, quoted or closely paraphrased'),
+      answer: reportText.describe('Your answer in short, with the key values (codes with meaning, readings with units)'),
+    })).max(100).describe('Every question or request the user made, in order'),
+    findings: z.array(z.object({
+      finding: reportText,
+      evidence: reportText.describe('The values that show it'),
+      status: z.enum(['ok', 'watch', 'problem']),
+      urgency: reportText.describe('e.g. "safe to drive", "get it checked soon", "stop driving"'),
+    })).max(50).optional(),
+    actions: z.array(reportText).max(50).optional().describe('What changed the car or the session, e.g. codes cleared (which), drive logs recorded'),
+    next_steps: z.array(reportText).max(50).optional().describe('Cheapest and most likely first'),
+    open_questions: z.array(reportText).max(50).optional(),
+    title: z.string().trim().max(120).optional().describe('Report title. Default: "Car diagnostic report"'),
+    file_name: z.string().max(100).optional().describe('File name without folder, e.g. "golf-check-engine". Default: obd-report-<date-time>.pdf'),
+    include_readings: z.boolean().default(true).describe('Append the raw tool results of this session'),
+  },
+}, guard(async ({ title, file_name, include_readings = true, ...report }) => {
+  const now = new Date();
+  // Only a plain file name in REPORT_DIR: path.basename drops any folder part, and
+  // characters Windows doesn't allow in file names are replaced.
+  let name = file_name ? path.basename(file_name).replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').trim() : '';
+  name = name.replace(/\.(pdf|md)$/i, '');
+  if (!name || /^\.+$/.test(name)) name = `obd-report-${now.toISOString().replace(/[:.]/g, '-')}`;
+  name += '.pdf';
+
+  // The VIN from the most recent successful reading; the adapter from the current
+  // connection, or the last one of the session if it was closed since.
+  const vin = journal.findLast((e) => e.tool === 'read_vehicle_info' && e.result?.vin)?.result.vin;
+  const adapter = elm.info?.adapter ? elm.info : journal.findLast((e) => e.tool === 'connect' && e.result?.adapter)?.result;
+  const car = vehicle
+    ? (vehicle.description ?? ['year', 'make', 'model', 'engine', 'fuel', 'transmission'].map((k) => vehicle[k]).filter(Boolean).join(' '))
+      + (vehicle.notes ? ` (${vehicle.notes})` : '')
+    : 'not given';
+  const meta = {
+    title: title || 'Car diagnostic report',
+    date: now.toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' }),
+    car,
+    vin: vin ?? 'not read',
+    adapter: adapter ? `${adapter.adapter}${adapter.protocol ? `, ${adapter.protocol}` : ''}` : 'not connected',
+  };
+
+  fs.mkdirSync(REPORT_DIR, { recursive: true });
+  const file = path.join(REPORT_DIR, name);
+  const readings = include_readings ? [...journal] : [];
+  const { pages, font } = await writeReportPdf(file, meta, report, readings);
+  return json({ file, pages, readings_included: readings.length, font });
+}));
 // =====================================================================================
 // Startup
 // =====================================================================================

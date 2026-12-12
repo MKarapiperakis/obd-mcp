@@ -102,6 +102,19 @@ const seaBindingLoader = {
   },
 };
 
+// The same problem in the PDF report (pdfkit -> fontkit -> unicode-properties): its Node
+// version reads a data file next to itself ("data.trie") when it starts, and that file
+// isn't in the executable. The package also has a browser version that carries the same
+// data inside the JavaScript (as base64), so we bundle that one instead.
+const embeddedUnicodeData = {
+  name: 'embedded-unicode-data',
+  setup(b) {
+    b.onResolve({ filter: /^#binary-trie$/ }, () => ({
+      path: path.join(root, 'node_modules/unicode-properties/binaryTrie.browser.js'),
+    }));
+  },
+};
+
 const bundle = path.join(dist, 'bundle.cjs');
 await build({
   entryPoints: [path.join(root, 'src/index.js')], // start here and follow every import
@@ -110,7 +123,7 @@ await build({
   format: 'cjs',
   target: 'node20',
   outfile: bundle,
-  plugins: [seaBindingLoader],
+  plugins: [seaBindingLoader, embeddedUnicodeData],
   logLevel: 'warning',                            // only print problems
 });
 

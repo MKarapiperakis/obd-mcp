@@ -34,7 +34,7 @@ npm install
 npm test
 ```
 
-`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, cut-off sensor replies, unknown sensor names, the mileage counters (including a multi-frame engine run time and what clearing codes resets), two overlapping connects and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results. It also checks that misspelled sensor names are caught, that a log stopped mid-reading doesn't leak into the next one, that a log with a cut-off last line can still be analysed, and that `analyse_log` refuses files outside the log folder. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
+`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, cut-off sensor replies, unknown sensor names, the mileage counters (including a multi-frame engine run time and what clearing codes resets), two overlapping connects and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results, including setting the car model and exporting a report (with and without the readings appendix, and that a file name can't escape the report folder). It also checks that misspelled sensor names are caught, that a log stopped mid-reading doesn't leak into the next one, that a log with a cut-off last line can still be analysed, and that `analyse_log` refuses files outside the log folder. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
 
 The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean), one unfinished readiness self-test and a consistent mileage history (98,450 km on the ECU odometer, 2,140 engine hours), so every feature can be tried at a desk. It answers the way a modern CAN car does, including long replies split over several lines (the VIN, three or more fault codes, or the engine run time).
 
@@ -106,8 +106,11 @@ Common diagnostic tasks, each a fixed sequence of readings plus what "normal" lo
 | `/obd:used-car-check [context]` | `used_car_check` | VIN, codes, readiness, distance since codes were cleared and a quick mileage check: spots recently hidden faults |
 | `/obd:mileage-check [dashboard km]` | `mileage_check` | Every distance and engine-time counter the car reports (ECU odometer, engine hours, counters since codes were cleared) in one table, each source explained, checked against the dashboard odometer for signs of a rollback |
 | `/obd:emissions-ready [country]` | `emissions_ready` | Would it pass an OBD/emissions inspection now, and how to get the monitors ready |
+| `/obd:export-report [file name / focus]` | `export_report` | Saves the conversation as a Markdown report: every question you asked with the answer, findings, actions taken, next steps, plus the raw readings of the session. Default folder `~/obd-mcp-reports` |
 
 Text after a command is passed along, so `/obd:check-engine rough idle when cold` combines the workflow with your own description.
+
+**The car model (optional).** Knowing the make, model, year and engine helps Claude read manufacturer-specific codes, use diesel or petrol ranges and check a model's known weak points first. If the car isn't known yet, every workflow asks for it once at the start and you can skip it. To avoid the question, set it once: the plugin's **Car** setting (`claude plugin configure obd`), `OBD_VEHICLE` for the server, or the `vehicle` argument of the server prompts. Leave it empty if you check different cars (e.g. used cars before buying).
 
 ## What the Claude Code plugin contains
 
@@ -115,12 +118,12 @@ Installing the `obd` plugin adds all of the following at once. Each part also ha
 
 | Part | Name | How you use it | File |
 |---|---|---|---|
-| MCP server | `obd` | Started automatically; gives Claude the [13 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
-| Commands (10) | `/obd:check-engine`, `/obd:health-check`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
-| MCP prompts (10) | `check_engine`, `health_check`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
+| MCP server | `obd` | Started automatically; gives Claude the [15 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
+| Commands (11) | `/obd:check-engine`, `/obd:health-check`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:export-report` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
+| MCP prompts (11) | `check_engine`, `health_check`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `export_report` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
 | Skill | `obd-diagnostics` | Loaded automatically when you ask about your car in your own words | `skills/obd-diagnostics/SKILL.md` |
 | Agent | `mechanic` | Ask for it by name, or Claude hands it a complex case. Listed under `/agents` | `agents/mechanic.md` |
-| Setting | Adapter (`target`) | Asked at install; change with `claude plugin configure obd`. Passed to the server as `OBD_TARGET` | `.claude-plugin/plugin.json` |
+| Settings | Adapter (`target`), Car (`vehicle`, optional) | Asked at install; change with `claude plugin configure obd`. Passed to the server as `OBD_TARGET` and `OBD_VEHICLE` | `.claude-plugin/plugin.json` |
 | Marketplace | `obd-mcp` | Lets `/plugin install` find the plugin in this repository | `.claude-plugin/marketplace.json` |
 
 The plugin has no hooks, output styles or other components: nothing runs unless you or Claude call it.
@@ -128,7 +131,7 @@ The plugin has no hooks, output styles or other components: nothing runs unless 
 **Commands** are the ready-made workflows in the table above. Each is a Markdown file whose text becomes your message to Claude, with `$ARGUMENTS` replaced by whatever you typed after the command. They all start by making sure the adapter is connected, and they all follow the `obd-diagnostics` skill.
 
 **The `obd-diagnostics` skill** is Claude's reference for car questions. It contains:
-- the diagnostic method: connect first, start with readiness and fault codes, then read only the live data that tests a hypothesis, and combine readings rather than trusting one value
+- the diagnostic method: connect first, ask (optionally, once) which car it is, start with readiness and fault codes, then read only the live data that tests a hypothesis, and combine readings rather than trusting one value
 - normal ranges for coolant, idle rpm, fuel trims, battery and charging voltage, engine load, intake air temperature, air flow and manifold pressure
 - how to read fault codes (P/C/B/U, generic vs manufacturer-specific, the common code families)
 - what readiness monitors mean, and why "all incomplete" is a red flag on a used car
@@ -197,6 +200,8 @@ Notes:
 | `OBD_TARGET` | none | Connect automatically on start: `sim`, `COM5`, `/dev/rfcomm0`, `tcp://192.168.0.10:35000` |
 | `OBD_BAUD` | `38400` | Serial speed. Try `9600` or `115200` if connecting times out |
 | `OBD_MCP_LOG_DIR` | `~/obd-mcp-logs` | Where drive logs (`.jsonl`) are saved |
+| `OBD_MCP_REPORT_DIR` | `~/obd-mcp-reports` | Where exported conversation reports (`.md`) are saved |
+| `OBD_VEHICLE` | none | The car, in free text, e.g. `2015 VW Golf 1.4 TSI petrol`. Without it, Claude asks once (optional) |
 
 ## Tools Claude can use
 
@@ -211,6 +216,8 @@ Notes:
 | `clear_fault_codes` | Clears codes and the check-engine light. Requires `confirm: true`; also resets readiness monitors |
 | `read_vehicle_info` | VIN and battery voltage |
 | `start_logging` / `stop_logging` | Record a drive to a JSONL file and get min/max/average per sensor. Unknown sensor names are refused at the start |
+| `set_vehicle` | Remember the car (make, model, year, engine, fuel...) the user described. Shown by `get_status` and in reports |
+| `save_report` | Save a Markdown report Claude writes about the conversation, with a header (date, car, VIN, adapter) and an appendix of every reading taken in the session. Only writes `.md` files in the report folder |
 | `analyse_log` | Summarise a saved log (the most recent by default). Only reads `.jsonl` files in the log folder; a line cut off by a crash is skipped and counted in `skipped_lines` |
 
 ## Project layout

@@ -24,9 +24,13 @@ import { z } from 'zod';
 
 // Shared first step of every workflow. Claude checks the connection itself, so the
 // user doesn't have to remember to say "connect first".
-const CONNECT = (target) => target
-  ? `Connect to the adapter at "${target}" (call connect), unless get_status shows it is already connected.`
-  : 'Call get_status. If not connected, call list_adapters and connect to the adapter; if it is unclear which port to use, ask me.';
+// It also covers the car model: optional, asked once, never blocking the workflow.
+const CONNECT = (a) => (a.target
+  ? `Connect to the adapter at "${a.target}" (call connect), unless get_status shows it is already connected.`
+  : 'Call get_status. If not connected, call list_adapters and connect to the adapter; if it is unclear which port to use, ask me.')
+  + ' ' + (a.vehicle
+    ? `The car is: ${a.vehicle}. Call set_vehicle with it (split into make, model, year, engine, fuel as far as it goes), and take the make and engine into account.`
+    : 'If get_status / connect report no vehicle and I have not said which car this is, ask me once for the make, model, year and engine (or fuel type), saying it is optional and I can skip; if I answer, call set_vehicle. Take the car into account when interpreting codes and readings.');
 
 // Shared closing rules.
 const RULES = [
@@ -37,6 +41,7 @@ const RULES = [
 
 // Optional arguments that several prompts share.
 const target = z.string().optional().describe('Adapter to connect to, e.g. COM5, tcp://192.168.0.10:35000 or sim. Leave empty if already connected.');
+const vehicle = z.string().optional().describe('Optional: the car, e.g. "2015 VW Golf 1.4 TSI petrol". Helps interpret manufacturer codes and readings.');
 const details = z.string().optional().describe('Anything you noticed, in your own words, e.g. "rough idle when cold"');
 
 // A small helper: build the one user message a prompt returns.
@@ -51,10 +56,10 @@ export const PROMPTS = [
     name: 'check_engine',
     title: 'Why is the check-engine light on?',
     description: 'Read the fault codes, check the related live data, and explain the likely causes and what to do.',
-    args: { target, details },
+    args: { target, vehicle, details },
     text: (a) => `My check-engine light is on. Please diagnose it.${a.details ? `\nWhat I noticed: ${a.details}` : ''}
 
-1. ${CONNECT(a.target)}
+1. ${CONNECT(a)}
 2. Call read_readiness (is the light really on, how many codes) and read_fault_codes.
 3. For each code, explain what it means for this kind of fault, then read the live data that confirms or rules out the usual causes (for example fuel trims, maf_rate and intake_air_temp for lean/rich codes; coolant_temp for thermostat codes; rpm and engine_load for misfires).
 4. Give the most likely causes in order, what I can check myself, and when to see a mechanic.
@@ -65,10 +70,10 @@ ${RULES}`,
     name: 'health_check',
     title: 'Full health check',
     description: 'One-shot report: fault codes, readiness, every live sensor and battery, with anything abnormal flagged.',
-    args: { target },
+    args: { target, vehicle },
     text: (a) => `Give my car a full health check.
 
-1. ${CONNECT(a.target)}
+1. ${CONNECT(a)}
 2. Call read_fault_codes, read_readiness, read_vehicle_info, and read_live_data with no sensors (the standard snapshot).
 3. Report as a table: reading, value, normal range, status (OK / watch / problem). Typical ranges for a warm engine at idle: coolant 85-105 °C, idle 600-1000 rpm, fuel trims within ±10 %, voltage 13.5-14.8 V running or 12.4-12.7 V engine off.
 4. End with a short summary: anything that needs attention, in order of importance.
@@ -79,10 +84,10 @@ ${RULES}`,
     name: 'battery_check',
     title: 'Battery and charging check',
     description: 'Check battery voltage with the engine off and running, to tell a weak battery from a charging fault.',
-    args: { target },
+    args: { target, vehicle },
     text: (a) => `Check my battery and charging system.
 
-1. ${CONNECT(a.target)}
+1. ${CONNECT(a)}
 2. Ask me whether the engine is running right now, then read read_vehicle_info (battery_voltage) and read_live_data with ["control_module_voltage", "rpm"].
 3. Interpret: engine off 12.6 V+ = full, 12.4 V = ~75 %, below 12.2 V = weak or discharged. Engine running 13.5-14.8 V = alternator charging; below 13.2 V = not charging enough; above 15 V = overcharging.
 4. If I've only given one state, ask me to start (or stop) the engine and read again so you can compare both.
@@ -95,11 +100,12 @@ ${RULES}`,
     description: 'Log coolant temperature while the engine warms up, to spot a thermostat stuck open or overheating.',
     args: {
       target,
+      vehicle,
       minutes: z.string().optional().describe('How long to record, in minutes (default 10)'),
     },
     text: (a) => `Test how my engine warms up. Start from a cold engine if possible.
 
-1. ${CONNECT(a.target)}
+1. ${CONNECT(a)}
 2. Read coolant_temp now and tell me the starting temperature.
 3. Call start_logging with interval_seconds 5 and sensors ["coolant_temp", "rpm", "engine_load", "intake_air_temp"]. Tell me to let it idle (or drive gently) for ${a.minutes || '10'} minutes and to tell you when that time is up.
 4. When I come back, call stop_logging and interpret: a healthy engine reaches 80-90 °C in about 5-15 minutes and then holds steady. Stuck well below 80 °C = thermostat probably stuck open. Above 105 °C = overheating, stop and check the coolant.
@@ -110,10 +116,10 @@ ${RULES}`,
     name: 'fuel_trims',
     title: 'Fuel mixture (lean / rich) analysis',
     description: 'Read fuel trims and air flow to judge whether the engine runs lean or rich, and why.',
-    args: { target, details },
+    args: { target, vehicle, details },
     text: (a) => `Analyse my engine's fuel mixture.${a.details ? `\nWhat I noticed: ${a.details}` : ''}
 
-1. ${CONNECT(a.target)}
+1. ${CONNECT(a)}
 2. Call read_live_data with ["short_term_fuel_trim_b1", "long_term_fuel_trim_b1", "maf_rate", "rpm", "engine_load", "coolant_temp", "intake_manifold_pressure"], three times a few seconds apart, and call read_fault_codes.
 3. Interpret the combined trim (short + long): within ±10 % is normal; above +10 % = engine adding fuel (lean: vacuum leak, weak fuel pump, dirty MAF); below -10 % = removing fuel (rich: leaking injector, bad O2 sensor). Note that trims are only meaningful once coolant is above ~70 °C.
 4. If useful, ask me to hold the engine at about 2500 rpm and read again: a vacuum leak gets better at higher rpm, a fuel-delivery problem gets worse.
@@ -126,12 +132,13 @@ ${RULES}`,
     description: 'Start recording sensors, then analyse the drive afterwards for anything unusual.',
     args: {
       target,
+      vehicle,
       minutes: z.string().optional().describe('Roughly how long you plan to drive, in minutes'),
       details: z.string().optional().describe('What to look for, e.g. "hesitates when accelerating"'),
     },
     text: (a) => `I want to record a drive${a.minutes ? ` of about ${a.minutes} minutes` : ''} and have you analyse it.${a.details ? `\nWhat to look for: ${a.details}` : ''}
 
-1. ${CONNECT(a.target)}
+1. ${CONNECT(a)}
 2. Call start_logging (interval_seconds 2; add relevant sensors from list_sensors if my description suggests some).
 3. Tell me to drive normally and NOT to use the chat while driving, and to come back here once parked.
 4. When I return, call stop_logging (or analyse_log if the session was restarted) and read_fault_codes. Point out peaks, drops and anything outside normal ranges, and relate them to what I described.
@@ -142,10 +149,10 @@ ${RULES}`,
     name: 'clear_codes',
     title: 'Clear fault codes (safely)',
     description: 'Record the current codes first, explain what clearing resets, ask for confirmation, then clear and verify.',
-    args: { target },
+    args: { target, vehicle },
     text: (a) => `I'd like to clear my fault codes.
 
-1. ${CONNECT(a.target)}
+1. ${CONNECT(a)}
 2. Call read_fault_codes and read_readiness, and list the codes with a one-line meaning each, so there is a record of them.
 3. Explain before doing anything: clearing turns off the light but does not fix the cause; the code will return if the fault is still there; readiness monitors reset to incomplete, so the car can fail an emissions inspection until it has been driven for a while (often 50-150 km of mixed driving). Engine should be OFF with ignition ON.
 4. Ask me to confirm. Only after I say yes, call clear_fault_codes with confirm: true, then read_fault_codes and read_readiness again to verify.
@@ -156,10 +163,10 @@ ${RULES}`,
     name: 'used_car_check',
     title: 'Used-car inspection',
     description: 'Before buying: VIN, stored codes, readiness and distance since codes were cleared, to spot hidden problems.',
-    args: { target },
+    args: { target, vehicle },
     text: (a) => `I'm inspecting a used car before buying it. Look for problems and for signs that faults were hidden.
 
-1. ${CONNECT(a.target)}
+1. ${CONNECT(a)}
 2. Call read_vehicle_info (VIN), read_fault_codes, read_readiness, and read_live_data with ["distance_since_codes_cleared", "distance_with_mil_on", "run_time_since_start", "coolant_temp", "rpm", "control_module_voltage", "short_term_fuel_trim_b1", "long_term_fuel_trim_b1"]. Also read odometer and engine_run_time_total, ask me for the dashboard odometer reading, and check them against it (the mileage_check workflow gives the full table).
 3. Red flags to check: several readiness monitors incomplete, or distance_since_codes_cleared very low (under ~100 km), means the codes were cleared or the battery disconnected recently, possibly to hide a fault. Any distance_with_mil_on above 0 means it was driven with the light on.
 4. Decode what the VIN tells you (manufacturer, model year where possible) and ask me to compare it with the documents and the VIN plate on the car.
@@ -173,11 +180,12 @@ ${RULES}`,
     description: 'Every distance and engine-time counter the car reports, in one table with each source explained, checked against the dashboard odometer.',
     args: {
       target,
+      vehicle,
       dashboard: z.string().optional().describe('The dashboard odometer reading, e.g. "98500 km" or "61200 miles"'),
     },
     text: (a) => `I want to check whether this car's mileage is genuine.${a.dashboard ? `\nDashboard odometer reading: ${a.dashboard}` : ''}
 
-1. ${CONNECT(a.target)}
+1. ${CONNECT(a)}
 2. ${a.dashboard ? 'Use the dashboard reading above.' : 'Ask me to read the odometer on the dashboard (and whether it shows km or miles) before going on. If I can\'t, continue and mark that row "not given".'}
 3. Call read_vehicle_info (the VIN's model year tells which counters this car can be expected to have), read_readiness, and read_live_data with ["odometer", "engine_run_time_total", "distance_since_codes_cleared", "time_since_codes_cleared", "warm_ups_since_codes_cleared", "distance_with_mil_on", "time_with_mil_on"].
 4. Print a table with one row per source, including the ones this car doesn't report ("not reported by this car"). Columns: Source, Value, Stored in, What it tells you. OBD always reports km; convert a reading in miles (1 mile = 1.609 km) and show both. Rows:
@@ -202,16 +210,42 @@ ${RULES}`,
     name: 'emissions_ready',
     title: 'Ready for an emissions inspection?',
     description: 'Check the check-engine light and readiness monitors to see whether the car would pass an emissions/OBD inspection.',
-    args: { target },
+    args: { target, vehicle },
     text: (a) => `Will my car pass an emissions (OBD) inspection right now?
 
-1. ${CONNECT(a.target)}
+1. ${CONNECT(a)}
 2. Call read_readiness and read_fault_codes.
 3. Rules of thumb: the check-engine light must be off with no stored codes; most inspections accept at most one incomplete monitor for cars from 2001 on (often the evaporative system), and none or one for older ones. Rules vary by country, so say that I should check the local rules.
 4. For each incomplete monitor, explain what kind of driving completes it (for example a cold start followed by steady motorway driving; the evaporative system often needs a fuel level between 15 and 85 % and an overnight cool-down).
 5. Verdict: ready / not yet, and what to do.
 
 ${RULES}`,
+  },
+  {
+    // Not a diagnosis: a summary of the conversation so far, saved as a file the user can
+    // keep or hand to a mechanic. Only Claude has seen the conversation, so Claude writes
+    // the body; save_report adds the header and the raw readings.
+    name: 'export_report',
+    title: 'Export a report of this conversation',
+    description: 'Save the questions you asked, the answers, findings and next steps of this conversation as a PDF report, with the raw readings attached.',
+    args: {
+      file_name: z.string().optional().describe('File name for the report, e.g. "golf-check-engine" (default: obd-report-<date-time>.pdf)'),
+      details: z.string().optional().describe('Anything to add or emphasise, e.g. "for my mechanic" or "only the battery part"'),
+    },
+    text: (a) => `Export a report of this conversation about my car.${a.details ? `\nAlso: ${a.details}` : ''}
+
+1. Don't take new readings and don't connect: summarise what already happened in this conversation. If nothing about the car has been discussed yet, tell me so and stop.
+2. If you don't know the car yet (get_status shows no vehicle and I never said), ask me once, optionally, for the make, model, year and engine and call set_vehicle if I answer, so the report header names the car. If I skip, continue.
+3. Prepare the report content (plain sentences; **bold** is fine, no other Markdown):
+   - **Summary** (summary): 3-5 sentences a non-mechanic understands: what was checked, what was found, how urgent it is.
+   - **Questions and answers** (qa): every question or request I made, in order, numbered. For each: my question (quoted or closely paraphrased) and your answer in short, with the key values (codes with their meaning, readings with units and whether they are normal).
+   - **Findings** (findings): one entry per finding with Finding, Evidence (values), status (ok / watch / problem), urgency.
+   - **Actions taken** (actions): anything that changed the car or the session, e.g. codes cleared (and which codes they were), drive logs recorded (file names).
+   - **Next steps** (next_steps): what I should do or check, cheapest and most likely first, and when to see a mechanic.
+   - **Open questions** (open_questions): anything left undecided or not checked.
+   Report facts as they were found; don't add new conclusions that weren't discussed.
+4. Call save_report with those fields${a.file_name ? ` and file_name "${a.file_name}"` : ''} (keep include_readings true unless I asked for a short report).
+5. Tell me the path of the PDF, and show me the summary.`,
   },
 ];
 
