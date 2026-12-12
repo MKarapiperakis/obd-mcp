@@ -272,6 +272,73 @@ Add an entry to `PIDS` in `src/pids.js` with the formula from the [OBD-II PID li
 
 Don't use this while driving. Start a log, drive, and review it once you're parked. The server never writes to the car beyond the standard "clear fault codes" request, and Claude only sees what the car reports over standard OBD-II: treat its diagnosis as a well-informed starting point, not a replacement for a mechanic on safety-critical problems.
 
+## Live Demo
+
+The extension was tested live using a **Vgate iCar Pro 2S OBD2 Bluetooth adapter** on a **2014 diesel** vehicle.
+
+<img src="assets/vgate-icar-pro-2s-adapter.png" alt="Vgate iCar Pro 2S OBD2 Bluetooth adapter" width="300">
+
+> **Note:** Newer vehicles (roughly 2019 and later) usually support more OBD-II parameters, so they can return more data.
+
+## Setup (Windows - Bluetooth)
+
+1. **Plug in the adapter.** Connect the OBD-II adapter to your car's diagnostic port. It's usually under the dashboard, near the steering column.
+
+<img src="assets/obd-port-plug-in.png" alt="Adapter plugged into the OBD-II port" width="500">
+
+2. **Pair over Bluetooth.** Open **Settings → Bluetooth & devices** and select **Add device**.
+
+<img src="assets/bluetooth-add-device.png" alt="Windows Bluetooth &amp; devices, Add device" width="500">
+
+3. **Choose the adapter.** You may see more than one option. In the demo, two showed up: `Android-Vlink` and `IOS-Vlink`. Select **`Android-Vlink`**.
+
+<img src="assets/bluetooth-select-adapter.png" alt="Selecting the Android-Vlink adapter" width="500">
+
+4. **Enter the PIN.** If you're asked for a PIN, try `1234`. If that doesn't work, try `0000`.
+
+<img src="assets/bluetooth-enter-pin.png" alt="Entering the Bluetooth PIN" width="500">
+
+5. **Find the COM port.**
+   - Scroll down and open **More Bluetooth settings → COM Ports**.
+   - Find the entry whose direction is **Outgoing** for the adapter (in the demo it was `COM4`).
+   - **Write this port down.** Claude will need it in a later step.
+
+<img src="assets/bluetooth-com-ports.png" alt="Bluetooth COM Ports with the outgoing port" width="500">
+
+6. **Open Claude Code.** Start Claude Code in a terminal. If you've installed the extension as described above, type `/obd:` to see all the available commands.
+
+<img src="assets/claude-obd-commands.png" alt="Available /obd: commands in Claude Code" width="700">
+
+7. **Run a command.** For example:
+   ```
+   /obd:health-check
+   ```
+   The first time you run a command, Claude tries to connect to the adapter and lists every port it finds. **Select the port you noted in step 5** (e.g. `COM4`).
+
+<img src="assets/select-com-port.png" alt="Selecting the COM port in Claude Code" width="700">
+
+8. **Enter your car model (optional).** Claude will ask for your car's details, for example `Toyota Yaris 2015 1.33 petrol`. This helps it look up model-specific information when needed.
+
+<img src="assets/enter-car-model.png" alt="Entering the car model" width="700">
+
+9. **Review the results.** The results appear in a table with these columns:
+
+   | Parameter | Value | Normal Range | Status |
+   |-----------|-------|--------------|--------|
+
+   Only parameters your vehicle supports are shown. A short summary follows the table.
+
+<img src="assets/health-check-results-table.png" alt="Health check results table" width="700">
+
+<img src="assets/health-check-summary.png" alt="Health check summary of items needing attention" width="700">
+
+
+10. **Export a report.** Once you've run the checks you need, create a PDF report of all findings with:
+    ```
+    /obd:export-report
+    ```
+
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
