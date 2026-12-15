@@ -96,6 +96,7 @@ Common diagnostic tasks, each a fixed sequence of readings plus what "normal" lo
 |---|---|---|
 | `/obd:check-engine [symptoms]` | `check_engine` | Reads the codes and the live data that confirm or rule out the usual causes; ranks causes, urgency, next steps |
 | `/obd:health-check` | `health_check` | Codes, readiness, all sensors and battery in one table with OK / watch / problem |
+| `/obd:all-sensors` | `all_sensors` | Every sensor the car reports in one table: sensor, value and a short explanation of what it means and whether it looks normal; lists the sensors the car doesn't support |
 | `/obd:battery-check` | `battery_check` | Battery voltage engine off vs running: weak battery or charging fault |
 | `/obd:warm-up-test [minutes]` | `warm_up_test` | Logs coolant while warming up: thermostat stuck open, overheating |
 | `/obd:fuel-trims [symptoms]` | `fuel_trims` | Lean / rich analysis from fuel trims and air flow |
@@ -116,9 +117,9 @@ Installing the `obd` plugin adds all of the following at once. Each part also ha
 
 | Part | Name | How you use it | File |
 |---|---|---|---|
-| MCP server | `obd` | Started automatically; gives Claude the [15 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
-| Commands (11) | `/obd:check-engine`, `/obd:health-check`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:export-report` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
-| MCP prompts (11) | `check_engine`, `health_check`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `export_report` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
+| MCP server | `obd` | Started automatically; gives Claude the [16 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
+| Commands (12) | `/obd:check-engine`, `/obd:health-check`, `/obd:all-sensors`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:export-report` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
+| MCP prompts (12) | `check_engine`, `health_check`, `all_sensors`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `export_report` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
 | Skill | `obd-diagnostics` | Loaded automatically when you ask about your car in your own words | `skills/obd-diagnostics/SKILL.md` |
 | Agent | `mechanic` | Ask for it by name, or Claude hands it a complex case. Listed under `/agents` | `agents/mechanic.md` |
 | Settings | Adapter (`target`), Car (`vehicle`, optional) | Asked at install; change with `claude plugin configure obd`. Passed to the server as `OBD_TARGET` and `OBD_VEHICLE` | `.claude-plugin/plugin.json` |
@@ -210,6 +211,7 @@ Notes:
 | `connect` / `disconnect` / `get_status` | Manage the adapter connection |
 | `list_sensors` | The sensor names this server can decode |
 | `read_live_data` | Current values: rpm, speed, temperatures, load, fuel trims, voltage, fuel level (or the sensors you name). A misspelled name gets a note; the other sensors are still read |
+| `read_all_sensors` | Every sensor the server knows, read once: the ones the car reports (value and unit) and a list of the ones it doesn't support |
 | `read_fault_codes` | Stored trouble codes such as `P0171`. Claude explains what they mean |
 | `read_readiness` | Check-engine light on/off, code count, and emissions readiness monitors (self-tests) |
 | `clear_fault_codes` | Clears codes and the check-engine light. Requires `confirm: true`; also resets readiness monitors |

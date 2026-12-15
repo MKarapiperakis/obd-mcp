@@ -81,13 +81,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- 1. The server lists all its tools ----------------------------------------------
 const { tools } = await client.listTools();
 console.log('tools:', tools.map((t) => t.name).join(', '));
-check(tools.length === 15, `expected 15 tools, got ${tools.length}`);
+check(tools.length === 16, `expected 16 tools, got ${tools.length}`);
 
 // ...and its ready-made workflows (prompts.js). Fetch one to check it builds a message
 // that includes the argument we pass.
 const { prompts } = await client.listPrompts();
 console.log('prompts:', prompts.map((p) => p.name).join(', '));
-check(prompts.length === 11, `expected 11 prompts, got ${prompts.length}`);
+check(prompts.length === 12, `expected 12 prompts, got ${prompts.length}`);
 const prompt = await client.getPrompt({ name: 'check_engine', arguments: { details: 'rough idle when cold' } });
 const promptText = prompt.messages[0]?.content?.text ?? '';
 check(promptText.includes('rough idle when cold') && promptText.includes('read_fault_codes'),
@@ -131,6 +131,13 @@ check(rpm > 600 && rpm < 1000, `idle rpm should be 600-1000, got ${rpm}`);
 // not as an error, so Claude can say "your car doesn't report that".
 const some = await call('read_live_data', { sensors: ['rpm', 'oil_temp'] });
 check(some?.data?.oil_temp?.value === null, 'oil_temp should be null (unsupported)');
+
+// read_all_sensors: every reported sensor with a value, the rest listed as not supported.
+const all = await call('read_all_sensors');
+check(all?.readings?.rpm?.value > 0 && all?.readings?.coolant_temp?.unit === '°C'
+  && all?.not_supported?.includes('oil_temp') && !('oil_temp' in (all?.readings ?? {}))
+  && Object.values(all?.readings ?? {}).every((r) => r.value !== null),
+  'read_all_sensors should split reported sensors from unsupported ones');
 
 // A misspelled name gets a note; the other sensors are still read.
 const typo = await call('read_live_data', { sensors: ['rpm', 'rmp'] });

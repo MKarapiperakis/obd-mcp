@@ -218,6 +218,23 @@ server.registerTool('read_live_data', {
   data: await snapshot(sensors?.length ? sensors : DEFAULT_SNAPSHOT),
 }), 'read_live_data'));
 
+// Every sensor this server knows, read once. The car's answers are split into the ones it
+// reported and the ones it doesn't support, so Claude can show only the real readings.
+// Slower than read_live_data (one request per sensor, ~25 of them), so it's its own tool.
+server.registerTool('read_all_sensors', {
+  description: 'Read every sensor this server knows and return the ones the car reports, with value and unit, plus a list of the sensors this car does not support. Use it when the user wants to see everything the car reports. Explain each reading to the user.',
+}, guard(async () => {
+  // Sorted by PID: JavaScript lists number-like keys ("10", "42") before others ("04", "0B").
+  const all = await snapshot(Object.keys(PIDS).sort().map((pid) => PIDS[pid].name));
+  const readings = {};
+  const not_supported = [];
+  for (const [name, r] of Object.entries(all)) {
+    if (r.value === null) not_supported.push(name);
+    else readings[name] = r;
+  }
+  return json({ at: new Date().toISOString(), readings, not_supported });
+}, 'read_all_sensors'));
+
 // The description tells Claude to explain the codes. The server only returns "P0171";
 // the meaning comes from Claude's own knowledge.
 server.registerTool('read_fault_codes', {

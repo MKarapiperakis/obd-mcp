@@ -81,6 +81,21 @@ ${RULES}`,
 ${RULES}`,
   },
   {
+    name: 'all_sensors',
+    title: 'Show every sensor the car reports',
+    description: 'Read every live sensor the car returns data for, as a table: sensor, value and a short explanation of what it means.',
+    args: { target, vehicle },
+    text: (a) => `Show me every sensor my car reports.
+
+1. ${CONNECT(a)}
+2. Call read_all_sensors.
+3. Show one table with a row per reading the car reported, grouped as engine, air and fuel, temperatures, electrical, then distance and time counters. Columns: Sensor (plain-language name, e.g. "Coolant temperature" for coolant_temp), Value (with unit), Explanation (one short sentence: what it measures and whether this value looks normal for the current state, e.g. engine off, idling or driving).
+4. Below the table, list in one line the sensors this car doesn't support.
+5. End with anything that looks abnormal, if any. Don't diagnose further unless I ask.
+
+${RULES}`,
+  },
+  {
     name: 'battery_check',
     title: 'Battery and charging check',
     description: 'Check battery voltage with the engine off and running, to tell a weak battery from a charging fault.',
