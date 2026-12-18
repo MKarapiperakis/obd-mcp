@@ -54,6 +54,15 @@ The first start installs the server's dependencies (`npm install`, about 20 seco
 
 To try the plugin from a local clone without installing it: `claude --plugin-dir /path/to/obd-mcp`.
 
+**Getting new versions.** Plugins from this marketplace don't update on their own by default. Either turn on automatic updates once: type `/plugin`, open **Marketplaces**, select **obd-mcp** and choose **Enable auto-update** (Claude Code then checks at startup and asks you to restart when there's a new version). Or update by hand whenever you like:
+
+```
+claude plugin marketplace update obd-mcp
+claude plugin update obd@obd-mcp
+```
+
+Then restart Claude Code. `claude plugin list` shows the installed version.
+
 ### Claude Code: server only
 
 ```bash

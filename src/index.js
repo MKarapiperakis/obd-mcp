@@ -146,7 +146,7 @@ async function snapshot(names) {
 // The server itself. The name and version are shown to the Claude app on startup.
 // The instructions are given to Claude by every MCP client: what this server will and
 // won't do (read-only, see safety.js).
-const server = new McpServer({ name: 'obd-mcp', version: '0.1.0' }, { instructions: SAFETY_INSTRUCTIONS });
+const server = new McpServer({ name: 'obd-mcp', version: '0.2.0' }, { instructions: SAFETY_INSTRUCTIONS });
 
 // =====================================================================================
 // Connection tools
