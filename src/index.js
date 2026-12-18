@@ -39,7 +39,7 @@ import { listSerialPorts } from './transports.js';
 import { PIDS, DEFAULT_SNAPSHOT } from './pids.js';
 import { registerPrompts } from './prompts.js';
 import { SAFETY_INSTRUCTIONS } from './safety.js';
-import { findMakeProfile, modulesFor } from './modules.js';
+import { findMakeProfile, modulesFor, compareVin } from './modules.js';
 import { writeReportPdf, DEFAULT_LABELS } from './report.js';
 
 // One driver for the whole server: there's one adapter, and every tool shares it.
@@ -146,7 +146,7 @@ async function snapshot(names) {
 // The server itself. The name and version are shown to the Claude app on startup.
 // The instructions are given to Claude by every MCP client: what this server will and
 // won't do (read-only, see safety.js).
-const server = new McpServer({ name: 'obd-mcp', version: '0.3.0' }, { instructions: SAFETY_INSTRUCTIONS });
+const server = new McpServer({ name: 'obd-mcp', version: '0.4.0' }, { instructions: SAFETY_INSTRUCTIONS });
 
 // =====================================================================================
 // Connection tools
@@ -338,6 +338,32 @@ server.registerTool('read_module_summary', {
     no_answer: noAnswer(results),
   });
 }, 'read_module_summary'));
+
+// The VIN each module stores (UDS 22 F190, or KWP2000 1A 90 on older modules), compared
+// with the car's own VIN (OBD mode 09). A module with another car's VIN, or a blank one,
+// was replaced: worth knowing on a used car.
+server.registerTool('read_module_vins', {
+  description: 'Read the VIN stored in each control module (engine, gearbox, ABS, airbag, cluster...) and compare it with the car\'s own VIN. A module with a different VIN was coded to or comes from another car (second-hand part, accident repair, swapped module); a blank one was replaced and never coded to this car. Many modules store no VIN: that is normal. Read-only. Needs a CAN car (about 2008 on).',
+}, guard(async () => {
+  const targets = await moduleTargets();
+  const reference = await elm.readVin().catch(() => null);
+  const results = await elm.readModuleVins(targets.modules);
+  // The car's own VIN; if mode 09 gave none, the engine module's.
+  const ref = reference || results.find((m) => m.tx === '7E0' && m.vin)?.vin || null;
+  const withVin = results.filter((m) => m.vin !== undefined)
+    .map((m) => ({ module: m.name, address: address(m), protocol: m.protocol, vin: m.vin || '(blank)', status: compareVin(ref, m.vin) }));
+  const count = (st) => withVin.filter((m) => m.status === st).length;
+  return json({
+    at: new Date().toISOString(),
+    make: targets.make,
+    note: targets.note,
+    car_vin: ref ? { vin: ref, from: reference ? 'OBD mode 09 (what the car reports as its VIN)' : 'engine module (mode 09 gave no VIN)' } : null,
+    summary: { modules_with_vin: withVin.length, matches: count('matches') + count('partial'), different: count('different'), blank: count('blank') },
+    modules: withVin,
+    no_vin_stored: results.filter((m) => m.answered && m.vin === undefined).map((m) => ({ module: m.name, address: address(m), reason: reason(m.note) })),
+    no_answer: noAnswer(results),
+  });
+}, 'read_module_vins'));
 
 // Mode 01 PID 01: check-engine light, code count and readiness monitors (self-tests).
 // Answers "is the light on?", "will it pass an emissions inspection?" and, for a used

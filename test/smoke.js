@@ -85,13 +85,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- 1. The server lists all its tools ----------------------------------------------
 const { tools } = await client.listTools();
 console.log('tools:', tools.map((t) => t.name).join(', '));
-check(tools.length === 18, `expected 18 tools, got ${tools.length}`);
+check(tools.length === 19, `expected 19 tools, got ${tools.length}`);
 
 // ...and its ready-made workflows (prompts.js). Fetch one to check it builds a message
 // that includes the argument we pass.
 const { prompts } = await client.listPrompts();
 console.log('prompts:', prompts.map((p) => p.name).join(', '));
-check(prompts.length === 14, `expected 14 prompts, got ${prompts.length}`);
+check(prompts.length === 15, `expected 15 prompts, got ${prompts.length}`);
 const prompt = await client.getPrompt({ name: 'check_engine', arguments: { details: 'rough idle when cold' } });
 const promptText = prompt.messages[0]?.content?.text ?? '';
 check(promptText.includes('rough idle when cold') && promptText.includes('read_fault_codes'),
@@ -161,6 +161,12 @@ const oneModule = await call('read_module_summary', { module: '715' });
 check(oneModule?.modules?.length === 1 && oneModule.modules[0].supported_list?.length === 30
   && oneModule.modules[0].supported_list[0].status === 'stored fault', 'with module, it lists every code that module supports');
 await call('read_module_summary', { module: '7A3' }, { expectError: true });
+const vins = await call('read_module_vins');
+const vinStatus = Object.fromEntries((vins?.modules ?? []).map((m) => [m.address, m.status]));
+check(vins?.car_vin?.vin === 'WVWZZZ1KZ6W000001' && vinStatus['7E0/7E8'] === 'matches' && vinStatus['715/77F'] === 'different'
+  && vinStatus['714/77E'] === 'blank' && vins?.summary?.different === 1 && vins?.no_vin_stored?.some((m) => m.address === '7E1/7E9'),
+  'read_module_vins compares each module\'s VIN with the car\'s');
+
 // The same tools on an older car (sim:kia) whose modules only speak KWP2000.
 await call('connect', { target: 'sim:kia' });
 await call('set_vehicle', { make: 'Kia', model: 'Ceed', year: '2013' });
@@ -170,6 +176,9 @@ check(/Hyundai/.test(kiaCodes?.make?.profile ?? '') && kiaAirbag?.protocol === '
   'read_module_codes falls back to KWP2000 on the Kia');
 const kiaSum = await call('read_module_summary');
 check(kiaSum?.modules?.find((m) => m.address === '7D2/7DA')?.fault_codes === 1, 'read_module_summary counts KWP2000 codes');
+const kiaVins = await call('read_module_vins');
+check(kiaVins?.summary?.matches >= 4 && kiaVins?.summary?.different === 0 && kiaVins.modules.every((m) => m.protocol === 'KWP2000'),
+  'read_module_vins reads KWP2000 modules on the Kia');
 await call('connect', { target: 'sim' });
 await call('set_vehicle', { make: 'Volkswagen', model: 'Golf', year: '2015', engine: '1.4 TSI', fuel: 'petrol' });
 const afterModules = await call('read_live_data', { sensors: ['rpm'] });

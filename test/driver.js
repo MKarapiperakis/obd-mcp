@@ -16,7 +16,9 @@ import { EventEmitter } from 'node:events';
 import { Elm327 } from '../src/elm327.js';
 import { Simulator } from '../src/simulator.js';
 import { checkRequest } from '../src/safety.js';
-import { findMakeProfile, modulesFor, decodeUdsDtcs, summariseSupported, decodeKwpDtcs } from '../src/modules.js';
+import {
+  findMakeProfile, modulesFor, decodeUdsDtcs, summariseSupported, decodeKwpDtcs, decodeModuleVin, compareVin,
+} from '../src/modules.js';
 
 let failures = 0;
 function check(ok, message) {
@@ -341,6 +343,36 @@ console.log('KWP2000 modules');
   check(!vwSent.some((c) => c.startsWith('18')), 'modules that speak UDS are never asked in KWP2000');
 }
 
+// ---- VIN stored in each module (UDS 22 F190 / KWP2000 1A 90) -------------------------
+console.log('Module VINs');
+{
+  const car = 'WVWZZZ1KZ6W000001';
+  check(decodeModuleVin([0x62, 0xf1, 0x90, 0x57, 0x56, 0x57, 0x20, 0x00, 0xff], 3) === 'WVW', 'VIN text without padding (spaces, 00, FF)');
+  check(compareVin(car, car) === 'matches' && compareVin(car, 'Z6W000001') === 'partial' && compareVin(car, '') === 'blank'
+    && compareVin(car, 'WVWZZZ1KZ8W123456') === 'different' && compareVin(null, car) === 'unknown',
+    'VIN comparison: matches / partial / blank / different / unknown');
+
+  const { elm, adapter } = await connected();
+  const sent = [];
+  const write = adapter.write.bind(adapter);
+  adapter.write = (x) => { sent.push(x.trim()); write(x); };
+  const vw = Object.fromEntries((await elm.readModuleVins(modulesFor(findMakeProfile({ make: 'VW' }, null).profile))).map((m) => [m.tx, m]));
+  check(vw['7E0']?.vin === car && vw['713']?.vin === car && vw['713'].protocol === 'UDS', 'engine and ABS store this car\'s VIN');
+  check(vw['715']?.vin === 'WVWZZZ1KZ8W123456', `airbag stores another car's VIN (${vw['715']?.vin})`);
+  check(vw['714']?.vin === '', 'cluster: blank VIN');
+  check(vw['7E1']?.answered && vw['7E1'].vin === undefined && /out of range/.test(vw['7E1'].note ?? ''), 'gearbox stores no VIN (refused 31)');
+  // Only 7E2 refuses UDS with "service not supported"; the gearbox's "out of range" just
+  // means it stores no VIN, so it isn't asked again in KWP2000.
+  check(sent.filter((c) => c === '1A 90').length === 1, `KWP2000 1A 90 only tried on the module that doesn't speak UDS (${sent.filter((c) => c === '1A 90').length})`);
+  check(adapter.sim.header === '7DF', 'header restored afterwards');
+
+  const { elm: kElm } = await connected({ sim: new Simulator({ car: 'kia' }) });
+  const kiaVin = await kElm.readVin();
+  const kia = Object.fromEntries((await kElm.readModuleVins(modulesFor(findMakeProfile(null, kiaVin).profile))).map((m) => [m.tx, m]));
+  check(kia['7E0']?.protocol === 'KWP2000' && kia['7E0'].vin === kiaVin && kia['7D2']?.vin === kiaVin, 'Kia: modules answer the VIN in KWP2000');
+  check(kia['7D1']?.answered && kia['7D1'].vin === undefined, 'Kia ABS stores no VIN');
+}
+
 // ---- Read-only guard: nothing that could change the car may reach the adapter ----------
 console.log('Read-only guard');
 {
@@ -361,6 +393,7 @@ console.log('Read-only guard');
     ['10', 'session without a type'], ['', 'empty command'],
     ['3B 90 57 56 57', 'KWP2000 write by local identifier'], ['30 10 07 01', 'KWP2000 actuator control'],
     ['32 01', 'KWP2000 stop routine'], ['10 85', 'KWP2000 programming session'],
+    ['2E F1 90 57 56 57 5A 5A 5A', 'writing a VIN into a module (UDS)'], ['3B 90 4B 4E 41', 'writing a VIN into a module (KWP2000)'],
   ]) {
     const err = await elm.send(cmd).then(() => null, (e) => e);
     check(/^Blocked by the read-only guard/.test(err?.message ?? ''), `${what} is blocked (${err?.message ?? 'was sent!'})`);

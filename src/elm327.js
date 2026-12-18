@@ -25,7 +25,8 @@ import { openTransport } from './transports.js';
 import { PIDS, PID_BY_NAME, decodeDtcBytes, decodeMonitorStatus } from './pids.js';
 import { checkRequest } from './safety.js';
 import {
-  decodeUdsDtcs, decodeDtcCount, summariseSupported, decodeKwpDtcs, NEGATIVE_REPLIES, FAULT_MASK_HEX, KWP_DTC_REQUESTS,
+  decodeUdsDtcs, decodeDtcCount, summariseSupported, decodeKwpDtcs, decodeModuleVin, NEGATIVE_REPLIES, FAULT_MASK_HEX,
+  KWP_DTC_REQUESTS, VIN_REQUESTS,
 } from './modules.js';
 
 // After a command times out, how long the next command waits for the adapter's late ">"
@@ -580,6 +581,35 @@ export class Elm327 extends EventEmitter {
         out.supported_note = sup.note;
       }
       return out;
+    });
+  }
+
+  // -----------------------------------------------------------------------------------
+  // Read the VIN each module stores: UDS 22 F1 90; a module that doesn't speak UDS
+  // (refuses with "service not supported") is asked again in KWP2000 (1A 90). One entry
+  // per module:
+  //   { ..., answered: true,  protocol: 'UDS', vin: 'WVWZZZ1KZ6W000001' }   ('' = blank)
+  //   { ..., answered: true,  note: 'refused: request out of range' }  (stores no VIN)
+  //   { ..., answered: false, note: 'no answer ...' }
+  // -----------------------------------------------------------------------------------
+  async readModuleVins(modules) {
+    const { uds: udsReq, kwp: kwpReq } = VIN_REQUESTS;
+    const results = await this.readModules(modules, async (ask) => {
+      const replies = { [udsReq]: await ask(udsReq) };
+      // Only "service not supported" means "try the older protocol". Other refusals
+      // (31 out of range, 12 not supported) mean the module just doesn't store a VIN.
+      if (Elm327.udsReply(replies[udsReq], 0x22, 0xf1).nrc === 0x11) replies[kwpReq] = await ask(kwpReq);
+      return replies;
+    });
+    return results.map(({ replies, ...m }) => {
+      const uds = Elm327.udsReply(replies[udsReq], 0x22, 0xf1);
+      if (uds.bytes) return { ...m, answered: true, protocol: 'UDS', vin: decodeModuleVin(uds.bytes, 3) };
+      if (kwpReq in replies) {
+        const kwp = Elm327.udsReply(replies[kwpReq], 0x1a, 0x90);
+        if (kwp.bytes) return { ...m, answered: true, protocol: 'KWP2000', vin: decodeModuleVin(kwp.bytes, 2) };
+        return { ...m, answered: true, note: `${uds.note}; KWP2000 ${kwp.note}` };
+      }
+      return { ...m, ...uds };
     });
   }
 

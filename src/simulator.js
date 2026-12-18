@@ -116,6 +116,9 @@ export class Simulator {
     //            30 supported, 20 not run: its codes were cleared recently (a red flag).
     //   7E1 (gearbox) and 714 (cluster): no codes, every test run.
     //   7E2: doesn't speak UDS (refuses, 7F 19 11). Every other address: NO DATA.
+    // VINs stored in the modules (UDS 22 F190): engine and ABS = this car's VIN; airbag =
+    // another car's VIN (a second-hand module); cluster = blank (replaced, never coded);
+    // gearbox = stores none.
     // The engine (7E0) reports this.dtcs, the same codes as mode 03 (see #udsCodes).
     // The Kia: every module speaks KWP2000 only (refuses UDS 19 with 7F 19 11). Each KWP
     // code: 2 code bytes + a status byte (bits 5-6: 11 present now, 01 stored; bit 7 lamp).
@@ -126,18 +129,18 @@ export class Simulator {
     //   7D4 steering:  C1290 present now (60); only accepts the older request 18 00 FF 00
     if (car === 'kia' && !modules) {
       modules = {
-        '7E1': { kwp: true, faults: [] },
-        '7C6': { kwp: true, faults: [] },
-        '7D1': { kwp: true, faults: [[0x40, 0x31, 0x20]] },
-        '7D2': { kwp: true, faults: [[0x96, 0x20, 0xe0]] },
-        '7D4': { kwp: true, faults: [[0x52, 0x90, 0x60]], formats: ['00'] },
+        '7E1': { kwp: true, faults: [], vin: this.vin },
+        '7C6': { kwp: true, faults: [], vin: this.vin },
+        '7D1': { kwp: true, faults: [[0x40, 0x31, 0x20]] },           // doesn't store a VIN
+        '7D2': { kwp: true, faults: [[0x96, 0x20, 0xe0]], vin: this.vin },
+        '7D4': { kwp: true, faults: [[0x52, 0x90, 0x60]], formats: ['00'], vin: this.vin },
       };
     }
     this.modules = modules ?? {
-      '713': { letter: 0x40, faults: [[0x40, 0x35, 0x1c, 0xaf], [0xc1, 0x00, 0x00, 0x28]], supported: 40, notRun: 2 },
-      '715': { letter: 0x80, faults: [[0x80, 0x01, 0x13, 0x28]], supported: 30, notRun: 20 },
-      '714': { letter: 0x80, faults: [], supported: 15, notRun: 0 },
-      '7E1': { letter: 0x07, faults: [], supported: 25, notRun: 0 },
+      '713': { letter: 0x40, faults: [[0x40, 0x35, 0x1c, 0xaf], [0xc1, 0x00, 0x00, 0x28]], supported: 40, notRun: 2, vin: this.vin },
+      '715': { letter: 0x80, faults: [[0x80, 0x01, 0x13, 0x28]], supported: 30, notRun: 20, vin: 'WVWZZZ1KZ8W123456' }, // from another car
+      '714': { letter: 0x80, faults: [], supported: 15, notRun: 0, vin: '' },  // blank: replaced, never coded to this car
+      '7E1': { letter: 0x07, faults: [], supported: 25, notRun: 0 },           // doesn't store a VIN
       '7E2': 'not_uds',
     };
   }
@@ -245,6 +248,27 @@ export class Simulator {
       if (!mod) return this.#udsCodes(this.header) === undefined ? 'NO DATA' : '7F 18 11';
       if (!(mod.formats ?? ['02', '00']).includes(cmd.slice(2, 4))) return '7F 18 12';
       return canReply([0x58, mod.faults.length, ...mod.faults.flat()]);
+    }
+
+    // ---- VIN stored in a module: UDS 22 F190, or KWP2000 1A 90 -------------------------
+    //   22 F1 90  ->  62 F1 90 + 17 ASCII characters (UDS modules)
+    //   1A 90     ->  5A 90 + 17 ASCII characters (KWP2000 modules)
+    // A module that doesn't store a VIN refuses (31 = out of range, 12 = not supported);
+    // one that doesn't speak the protocol refuses with 11. A blank VIN is sent as spaces.
+    if (cmd.startsWith('22') || cmd.startsWith('1A')) {
+      const uds = cmd.startsWith('22');
+      const engine = this.header === '7E0' || this.header === '7DF';
+      const kwpMod = this.#kwpModule(this.header);
+      const udsMod = engine ? (kwpMod ? null : { vin: this.vin }) : (kwpMod ? null : this.modules[this.header]);
+      if (!kwpMod && (udsMod === undefined || udsMod === 'not_uds')) return udsMod === 'not_uds' ? `7F ${cmd.slice(0, 2)} 11` : 'NO DATA';
+      const mod = uds ? udsMod : kwpMod;
+      if (!mod) return `7F ${cmd.slice(0, 2)} 11`;                   // the other protocol
+      const vin = engine && kwpMod ? this.vin : mod.vin;
+      if (uds && cmd !== '22F190') return '7F 22 31';
+      if (!uds && cmd !== '1A90') return '7F 1A 12';
+      if (vin === undefined) return uds ? '7F 22 31' : '7F 1A 12';
+      const chars = [...vin.padEnd(17, ' ')].map((c) => c.charCodeAt(0));
+      return canReply(uds ? [0x62, 0xf1, 0x90, ...chars] : [0x5a, 0x90, ...chars]);
     }
 
     // The OBD requests below go to the engine (7DF broadcast or 7E0). Another module

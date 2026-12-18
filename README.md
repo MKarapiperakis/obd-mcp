@@ -108,6 +108,7 @@ Common diagnostic tasks, each a fixed sequence of readings plus what "normal" lo
 | `/obd:all-sensors` | `all_sensors` | Every sensor the car reports in one table: sensor, value and a short explanation of what it means and whether it looks normal; lists the sensors the car doesn't support |
 | `/obd:module-codes [warning light]` | `module_codes` | Fault codes from every control module, not only the engine: ABS, airbag, gearbox, power steering, cluster, body (VW group, Ford, Hyundai/Kia, Toyota/Lexus; engine and gearbox on other makes). Read-only |
 | `/obd:module-summary [module address]` | `module_summary` | One line per control module: number of fault codes, faults it can detect, and how many of its self-tests haven't run since its codes were cleared (spots modules cleared recently, e.g. before a sale). With an address, lists every code that module supports. Read-only |
+| `/obd:module-vins [what you know]` | `module_vins` | The VIN stored in each control module, compared with the car's own VIN: a different or blank VIN shows a module that was replaced or comes from another car. Read-only |
 | `/obd:battery-check` | `battery_check` | Battery voltage engine off vs running: weak battery or charging fault |
 | `/obd:warm-up-test [minutes]` | `warm_up_test` | Logs coolant while warming up: thermostat stuck open, overheating |
 | `/obd:fuel-trims [symptoms]` | `fuel_trims` | Lean / rich analysis from fuel trims and air flow |
@@ -128,9 +129,9 @@ Installing the `obd` plugin adds all of the following at once. Each part also ha
 
 | Part | Name | How you use it | File |
 |---|---|---|---|
-| MCP server | `obd` | Started automatically; gives Claude the [18 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
-| Commands (14) | `/obd:check-engine`, `/obd:health-check`, `/obd:all-sensors`, `/obd:module-codes`, `/obd:module-summary`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:export-report` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
-| MCP prompts (14) | `check_engine`, `health_check`, `all_sensors`, `module_codes`, `module_summary`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `export_report` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
+| MCP server | `obd` | Started automatically; gives Claude the [19 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
+| Commands (15) | `/obd:check-engine`, `/obd:health-check`, `/obd:all-sensors`, `/obd:module-codes`, `/obd:module-summary`, `/obd:module-vins`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:export-report` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
+| MCP prompts (15) | `check_engine`, `health_check`, `all_sensors`, `module_codes`, `module_summary`, `module_vins`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `export_report` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
 | Skill | `obd-diagnostics` | Loaded automatically when you ask about your car in your own words | `skills/obd-diagnostics/SKILL.md` |
 | Agent | `mechanic` | Ask for it by name, or Claude hands it a complex case. Listed under `/agents` | `agents/mechanic.md` |
 | Settings | Adapter (`target`), Car (`vehicle`, optional) | Asked at install; change with `claude plugin configure obd`. Passed to the server as `OBD_TARGET` and `OBD_VEHICLE` | `.claude-plugin/plugin.json` |
@@ -226,6 +227,7 @@ Notes:
 | `read_fault_codes` | Stored trouble codes such as `P0171`. Claude explains what they mean |
 | `read_module_codes` | Fault codes from every control module the server knows for the car's make (UDS `19 02`, fault statuses only; older modules that refuse UDS are asked again in KWP2000, `18`): engine, gearbox, ABS, airbag, power steering, cluster, body. Make from `set_vehicle` or the VIN. CAN cars only. Module addresses: `src/modules.js` |
 | `read_module_summary` | Per module: number of fault codes (UDS `19 01`), number of faults it can detect and how many of its self-tests haven't run since its codes were cleared (`19 0A`). With `module`, also every code that module supports |
+| `read_module_vins` | The VIN each module stores (UDS `22 F190`, KWP2000 `1A 90`), compared with the car's own: matches, partial, blank or different |
 | `read_readiness` | Check-engine light on/off, code count, and emissions readiness monitors (self-tests) |
 | `clear_fault_codes` | Clears codes and the check-engine light. Requires `confirm: true`; also resets readiness monitors |
 | `read_vehicle_info` | VIN and battery voltage |

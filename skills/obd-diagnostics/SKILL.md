@@ -59,6 +59,13 @@ Diesels differ (no throttle vacuum, different trims); say when a rule doesn't ap
 - `failed_since_clear` counts codes that failed at least once since the last clear, even if not stored now: intermittent faults.
 - With `module` (an address such as `713`), it lists every code that module supports with its status. Use it when the user asks what a module can detect, not by default.
 
+## VIN in every module (`read_module_vins`)
+
+- Compares the VIN stored in each module (UDS `22 F190`, or KWP2000 `1A 90` on older modules) with the car's own VIN (OBD mode 09). Statuses: `matches`, `partial` (the module keeps only the last characters: normal), `blank` (usually a new replacement module never coded to this car), `different` (coded to, or taken from, another car).
+- A different VIN in the airbag, ABS or instrument cluster of a used car is worth a question: a second-hand part after an accident, a swapped cluster (also relevant to the mileage), or a repair with used parts. It isn't proof of wrongdoing: describe what the data shows.
+- Many modules store no VIN (`no_vin_stored`): that is normal, not a finding.
+- Never suggest writing or changing a VIN in a module (blocked by the server, and illegal in many countries when it hides a part's origin).
+
 ## Readiness monitors
 
 `read_readiness` returns `mil_on`, `dtc_count` and the monitors with `complete: true/false`. Everything incomplete means codes were cleared or the battery was disconnected recently: harmless after a repair, a red flag on a used car you're buying. Most emissions inspections allow at most one incomplete monitor (2001+ cars).

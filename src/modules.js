@@ -233,6 +233,34 @@ export function summariseSupported(bytes) {
   };
 }
 
+// -------------------------------------------------------------------------------------
+// VIN stored in a module. Many modules (engine, gearbox, ABS, airbag, cluster,
+// immobiliser...) keep the VIN of the car they were coded to:
+//   UDS      22 F1 90  ->  62 F1 90 + the VIN in ASCII
+//   KWP2000  1A 90     ->  5A 90 + the VIN in ASCII
+// `skip` is how many bytes come before the text (3 for UDS, 2 for KWP2000).
+// Returns the text without padding (spaces, 00, FF); '' for a blank VIN.
+// -------------------------------------------------------------------------------------
+export const VIN_REQUESTS = { uds: '22 F1 90', kwp: '1A 90' };
+
+export function decodeModuleVin(bytes, skip) {
+  return String.fromCharCode(...bytes.slice(skip).filter((c) => c > 0x20 && c < 0x7f)).toUpperCase();
+}
+
+// Compare a module's VIN with the car's own (OBD mode 09):
+//   matches    the same 17 characters
+//   partial    shorter, and the car's VIN ends with it (some modules keep only the last digits)
+//   blank      empty: usually a replacement module never coded to this car
+//   different  another VIN: the module was coded to (or comes from) another car
+//   unknown    the car's own VIN couldn't be read, so nothing to compare with
+export function compareVin(reference, stored) {
+  if (!stored) return 'blank';
+  if (!reference) return 'unknown';
+  if (stored === reference) return 'matches';
+  if (stored.length < 17 && reference.endsWith(stored)) return 'partial';
+  return 'different';
+}
+
 // The usual negative replies (7F 19 <code>), in words.
 export const NEGATIVE_REPLIES = {
   0x10: 'general reject',

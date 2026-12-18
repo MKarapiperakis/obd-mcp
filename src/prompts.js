@@ -128,6 +128,23 @@ ${RULES}`,
 ${RULES}`,
   },
   {
+    name: 'module_vins',
+    title: 'VIN in every module (replaced or second-hand parts?)',
+    description: 'Read the VIN stored in each control module and compare it with the car\'s own VIN: a different or blank VIN shows a module that was replaced or comes from another car.',
+    args: { target, vehicle },
+    text: (a) => `Check whether the control modules of my car carry the car's own VIN.
+
+1. ${CONNECT(a)} The car's make decides which modules can be read, so if it isn't known, ask for it (once, still optional: without it only the engine and gearbox are read).
+2. Tell me in one sentence that this only reads data and changes nothing in the car. Then call read_module_vins.
+3. Show the car's VIN first (car_vin), and ask me to compare it with the registration documents and the VIN plate or stamping on the car.
+4. Show one table: Module, VIN stored, Result (matches / partial match / DIFFERENT / blank). Modules with a different or blank VIN first.
+5. Explain each finding: a different VIN means the module was coded to, or comes from, another car (a second-hand part after a repair or an accident, or a swapped module); for airbag or ABS modules that deserves a question to the seller or a garage. A blank VIN usually means a new replacement module that was never coded to this car. A partial match is normal (some modules keep only the last characters).
+6. Below the table, list in one line the modules that store no VIN (normal for many modules) and those that didn't answer ("no answer" is not "no module"; the make-specific addresses are from community sources).
+7. Verdict: all modules match / some modules were replaced (which) / possible parts from another car (which). Describe what the data shows; don't accuse anyone.
+
+${RULES}`,
+  },
+  {
     name: 'battery_check',
     title: 'Battery and charging check',
     description: 'Check battery voltage with the engine off and running, to tell a weak battery from a charging fault.',
