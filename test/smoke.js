@@ -48,6 +48,10 @@ const transport = new StdioClientTransport({
 const client = new Client({ name: 'smoke-test', version: '1' });
 await client.connect(transport);
 
+// The server tells every client up front that it is read-only (safety.js).
+check(/READ-ONLY/.test(client.getInstructions() ?? '') && /Never recommend/.test(client.getInstructions() ?? ''),
+  'server instructions should state the read-only rules');
+
 let failures = 0;
 
 // Record a failed check without stopping, so one run shows every problem at once.

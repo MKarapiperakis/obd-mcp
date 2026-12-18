@@ -228,6 +228,7 @@ src/pids.js          OBD-II formulas: raw bytes -> values, and fault-code decodi
 src/simulator.js     fake ELM327 + idling engine with a P0171 code
 src/transports.js    byte connections: serial (USB/Bluetooth), TCP (WiFi), simulator
 src/elm327.js        adapter driver: command queue, setup, reply parsing
+src/safety.js        read-only guard: every command is checked before it is sent
 src/index.js         MCP server and tool definitions
 src/prompts.js       ready-made workflows offered as MCP prompts
 src/report.js        PDF layout of the conversation report (pdfkit)
@@ -270,7 +271,22 @@ Add an entry to `PIDS` in `src/pids.js` with the formula from the [OBD-II PID li
 
 ## Safety
 
-Don't use this while driving. Start a log, drive, and review it once you're parked. The server never writes to the car beyond the standard "clear fault codes" request, and Claude only sees what the car reports over standard OBD-II: treat its diagnosis as a well-informed starting point, not a replacement for a mechanic on safety-critical problems.
+> **Disclaimer: read-only by design.** obd-mcp only **reads** data from your car. It never writes, codes, calibrates, reprograms or runs tests on any control module. The one exception is clearing fault codes, and only after you confirm it. Readings and Claude's interpretation are a well-informed starting point, **not a substitute for a professional inspection**, especially for brakes, steering, airbags or overheating. You use this tool at your own risk.
+
+**Don't use it while driving.** Start a log, drive, and review it once you're parked.
+
+**Why read-only.** Modern cars have many control modules (engine, gearbox, ABS, airbag, body...) that speak a diagnostic language called UDS. Besides reading, UDS can write settings, run actuator tests and reprogram modules. Done wrong, those can disable safety systems, damage a module or move parts while someone is working on the car, and some (changing the mileage or VIN, defeating emissions systems) are illegal. Those jobs belong in a garage or a dedicated tool for your make, so obd-mcp leaves them out entirely.
+
+**How it's enforced.** Every command passes a guard in the driver (`src/safety.js`) before it is sent. Only read services are allowed:
+
+| Allowed | What it does |
+|---|---|
+| OBD modes `01`, `02`, `03`, `06`, `07`, `09`, `0A` | Live data, freeze frames, fault codes, test results, vehicle info |
+| UDS `19`, `22` | Read fault code information, read data by identifier |
+| UDS `10 01`, `10 03`, `3E` | Default and extended diagnostic session (needed by some reads), keep-alive |
+| OBD `04`, UDS `14` | Clear fault codes: **only** through `clear_fault_codes` with `confirm: true` |
+
+Everything else is refused before it reaches the adapter, including writes (`2E`), actuator control (`2F`), routines (`31`), security access (`27`), ECU reset (`11`), reprogramming (`34`–`38`, `3D`), the programming session (`10 02`), raw CAN mode (`ATCAF0`) and OBDLink raw-frame commands (`ST...`). Claude is also told (server instructions, skill, workflows) never to recommend such actions with any tool, and to point to a garage instead.
 
 ## Live Demo
 

@@ -37,6 +37,7 @@ const RULES = [
   'Never call clear_fault_codes unless I explicitly confirm it in this conversation.',
   'Explain in plain language first, technical detail after. Say clearly what is normal, what is not, and how urgent it is (safe to drive / get it checked soon / stop driving).',
   'If a reading is not supported by this car, say so and continue with the rest.',
+  'Read only: never suggest writing to the car (coding, adaptations, calibrations, reprogramming, mileage or VIN changes, actuator tests, disabling systems). For maintenance that needs them, point me to a garage or a dedicated tool for my make.',
 ].map((r) => `- ${r}`).join('\n');
 
 // Optional arguments that several prompts share.

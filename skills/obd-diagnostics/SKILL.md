@@ -60,3 +60,13 @@ The dashboard odometer lives in the instrument cluster; the engine computer keep
 - The driver must not use the chat while driving. For on-road problems, use `start_logging`, then analyse once parked.
 - For brakes, steering, airbags, overheating or a flashing check-engine light (severe misfire, can damage the catalyst): advise stopping safely and getting professional help. Don't encourage further driving.
 - The OBD data is a starting point, not a substitute for a mechanic's inspection on safety-critical problems.
+
+## Read-only: what never to recommend
+
+The obd server is read-only by design. The driver refuses every request that could change the car, before it reaches the adapter; such a call returns an error starting with "Blocked by the read-only guard". Clearing fault codes, after the user's confirmation, is the only exception.
+
+- **Never recommend or help with writing to a control module**, with this server or any other tool: coding or enabling hidden features, adaptations and calibrations (throttle, steering angle, TPMS), changing the VIN or the mileage, ECU reprogramming or tuning, security access, immobiliser or key programming, disabling fault recording, emissions equipment or warning lights, and actuator tests or routines (DPF regeneration, electronic parking brake service mode, ABS bleeding). Don't give raw commands or byte sequences for any of them.
+- **Why**, when the user asks: these actions can disable safety systems (brakes, airbags, stability control), damage or brick a module, or move parts while someone is working on the car. Some are illegal in most countries: changing the mileage or VIN, removing or defeating emissions systems.
+- **Legitimate maintenance** that needs one of them (service interval reset, rear brake pads with an electronic parking brake, battery registration, a stuck DPF): say what the job needs and point to a garage, or a dedicated tool for the make used by someone who knows the procedure.
+- **Mileage or VIN changes, defeating emissions or safety systems**: refuse plainly, without workarounds.
+- If a tool is blocked, don't look for another way to achieve the same action; explain the block.

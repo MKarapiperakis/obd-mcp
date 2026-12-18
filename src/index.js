@@ -38,6 +38,7 @@ import { Elm327 } from './elm327.js';
 import { listSerialPorts } from './transports.js';
 import { PIDS, DEFAULT_SNAPSHOT } from './pids.js';
 import { registerPrompts } from './prompts.js';
+import { SAFETY_INSTRUCTIONS } from './safety.js';
 import { writeReportPdf, DEFAULT_LABELS } from './report.js';
 
 // One driver for the whole server: there's one adapter, and every tool shares it.
@@ -142,7 +143,9 @@ async function snapshot(names) {
 }
 
 // The server itself. The name and version are shown to the Claude app on startup.
-const server = new McpServer({ name: 'obd-mcp', version: '0.1.0' });
+// The instructions are given to Claude by every MCP client: what this server will and
+// won't do (read-only, see safety.js).
+const server = new McpServer({ name: 'obd-mcp', version: '0.1.0' }, { instructions: SAFETY_INSTRUCTIONS });
 
 // =====================================================================================
 // Connection tools

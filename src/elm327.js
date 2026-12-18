@@ -23,6 +23,7 @@
 import { EventEmitter } from 'node:events';
 import { openTransport } from './transports.js';
 import { PIDS, PID_BY_NAME, decodeDtcBytes, decodeMonitorStatus } from './pids.js';
+import { checkRequest } from './safety.js';
 
 // After a command times out, how long the next command waits for the adapter's late ">"
 // before going ahead anyway. See #drainLateReply().
@@ -221,8 +222,13 @@ export class Elm327 extends EventEmitter {
   // one has finished. If the code does
   //     elm.send('010C'); elm.send('0105');     (without awaiting the first)
   // the second still waits for the first's ">" before being sent.
+  //
+  // Every command first passes the read-only guard (safety.js). A refused command never
+  // reaches the adapter. `allowClear` is only passed by clearDtcs().
   // -----------------------------------------------------------------------------------
-  send(cmd, timeoutMs = 3000) {
+  send(cmd, timeoutMs = 3000, { allowClear = false } = {}) {
+    const verdict = checkRequest(cmd, { allowClear });
+    if (!verdict.ok) return Promise.reject(new Error(`Blocked by the read-only guard: ${verdict.reason}`));
     if (!this.transport) return Promise.reject(new Error('Not connected. Call connect first.'));
 
     // `run` actually sends the command. It isn't called here, only when its turn comes.
@@ -404,7 +410,7 @@ export class Elm327 extends EventEmitter {
   // readiness monitors. Returns true if the car confirmed with "44".
   // -----------------------------------------------------------------------------------
   async clearDtcs() {
-    const reply = await this.send('04', 5000);
+    const reply = await this.send('04', 5000, { allowClear: true });
     // A line that STARTS with 44. (Just "contains 44" would also accept an unrelated
     // reply such as "41 0C 0C 44".)
     return reply.split('\n').some((l) => Elm327.#bytes(l)[0] === 0x44);

@@ -15,6 +15,7 @@
 import { EventEmitter } from 'node:events';
 import { Elm327 } from '../src/elm327.js';
 import { Simulator } from '../src/simulator.js';
+import { checkRequest } from '../src/safety.js';
 
 let failures = 0;
 function check(ok, message) {
@@ -217,6 +218,41 @@ console.log('Mileage counters');
 }
 
 // ---- Two connect calls at the same time (auto-connect at startup + Claude's connect) -----
+// ---- Read-only guard: nothing that could change the car may reach the adapter ----------
+console.log('Read-only guard');
+{
+  const { elm, adapter } = await connected();
+  // Record every command that actually reaches the adapter.
+  const sent = [];
+  const write = adapter.write.bind(adapter);
+  adapter.write = (s) => { sent.push(s.trim()); write(s); };
+
+  for (const [cmd, what] of [
+    ['2E F1 90 57 56 57', 'UDS write data (e.g. VIN)'], ['2F 01 23 03 FF', 'UDS actuator control'],
+    ['31 01 FF 00', 'UDS routine (e.g. DPF regeneration)'], ['27 01', 'UDS security access'],
+    ['11 01', 'UDS ECU reset'], ['10 02', 'UDS programming session'], ['28 03 01', 'UDS communication control'],
+    ['85 02', 'UDS stop fault recording'], ['34 00 44', 'UDS reprogramming'], ['3D 14 00 00 00 00 01', 'UDS write memory'],
+    ['08 01', 'OBD control of on-board systems'], ['04', 'OBD clear codes without confirmation'],
+    ['14 FF FF FF', 'UDS clear codes without confirmation'], ['ATCAF0', 'raw CAN mode'],
+    ['ATPP 0C SV 23', 'persistent adapter setting'], ['STPX h:7E0, d:2E F1 90', 'OBDLink raw frame'],
+    ['10', 'session without a type'], ['', 'empty command'],
+  ]) {
+    const err = await elm.send(cmd).then(() => null, (e) => e);
+    check(/^Blocked by the read-only guard/.test(err?.message ?? ''), `${what} is blocked (${err?.message ?? 'was sent!'})`);
+  }
+  check(sent.length === 0, `no blocked command reached the adapter (${JSON.stringify(sent)})`);
+
+  // Read services still pass.
+  for (const cmd of ['010C', '03', '0902', '19 02 FF', '22 F1 90', '10 03', '10 01', '3E 00', 'ATSH 7E1', 'ATCRA 7E9']) {
+    check(checkRequest(cmd).ok, `${cmd} is allowed`);
+  }
+  check(checkRequest('04', { allowClear: true }).ok && checkRequest('14FFFFFF', { allowClear: true }).ok,
+    'clearing is allowed only with allowClear (clearDtcs)');
+  const rpm = await elm.readPid('rpm');
+  check(typeof rpm.value === 'number', `reading still works after blocked commands (${JSON.stringify(rpm)})`);
+  check(await elm.clearDtcs(), 'clearDtcs (after the user confirmed) still clears');
+}
+
 console.log('Overlapping connects');
 {
   const elm = new Elm327({ open: async () => new FakeAdapter({ delays: { ATZ: 50 } }) });
