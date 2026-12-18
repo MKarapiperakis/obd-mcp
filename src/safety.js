@@ -9,6 +9,9 @@
 //   10-87  UDS services (ISO 14229), the language every control module speaks:
 //          ABS, airbag, gearbox, body... Most of them read, some write, reprogram or
 //          move parts. The allowlist below keeps only the ones that read.
+//          Older modules (roughly before 2015, e.g. many Hyundai/Kia) speak KWP2000
+//          (ISO 14230), UDS's predecessor, with partly different numbers: its read
+//          services are allowed too, its write/routine/actuator services are blocked.
 //
 // An allowlist, not a blocklist: a service that isn't listed is refused, so a service
 // we forgot about can't slip through.
@@ -23,7 +26,11 @@ const READ_SERVICES = {
   '07': 'OBD pending fault codes',
   '09': 'OBD vehicle information (VIN...)',
   '0A': 'OBD permanent fault codes',
+  '17': 'KWP2000 read status of fault codes',
+  '18': 'KWP2000 read fault codes by status',
   '19': 'UDS read fault code information',
+  '1A': 'KWP2000 read ECU identification',
+  '21': 'KWP2000 read data by local identifier',
   '22': 'UDS read data by identifier',
   '3E': 'UDS tester present (keeps a diagnostic session open)',
 };
@@ -43,6 +50,7 @@ const BLOCKED_SERVICES = {
   '05': 'OBD O2 sensor test results (not needed: not used on CAN cars)',
   '08': 'OBD control of on-board systems (runs tests on the car)',
   '11': 'ECU reset (can briefly disable systems, dangerous while driving)',
+  '12': 'KWP2000 read freeze frame (not needed yet)',
   '23': 'read memory by address (undocumented, not needed)',
   '24': 'read scaling data (not needed)',
   '27': 'security access (unlocks writing and reprogramming)',
@@ -52,13 +60,19 @@ const BLOCKED_SERVICES = {
   '2C': 'dynamically define data identifier (writes a definition into the module)',
   '2E': 'write data by identifier (coding, adaptations, VIN, mileage)',
   '2F': 'input/output control (moves actuators: fans, pumps, valves, brakes)',
-  '31': 'routine control (actuator tests, calibrations, DPF regeneration, brake service mode)',
+  '30': 'KWP2000 input/output control by local identifier (moves actuators)',
+  '31': 'routine control / KWP2000 start routine (actuator tests, calibrations, DPF regeneration, brake service mode)',
+  '32': 'KWP2000 stop routine',
+  '33': 'KWP2000 request routine results',
   '34': 'request download (ECU reprogramming)',
   '35': 'request upload (memory dump)',
   '36': 'transfer data (ECU reprogramming)',
   '37': 'request transfer exit (ECU reprogramming)',
   '38': 'request file transfer (ECU reprogramming)',
+  '3B': 'KWP2000 write data by local identifier (coding, adaptations, VIN, mileage)',
   '3D': 'write memory by address',
+  '81': 'KWP2000 start communication (K-line only, not needed)',
+  '82': 'KWP2000 stop communication (not needed)',
   '83': 'access timing parameters (changes communication timing)',
   '84': 'secured data transmission',
   '85': 'control DTC setting (stops modules from recording faults)',
@@ -105,7 +119,7 @@ export function checkRequest(cmd, { allowClear = false } = {}) {
   if (service === '10') {
     return ALLOWED_SESSIONS[sub]
       ? { ok: true }
-      : { ok: false, reason: `session 10 ${sub || '??'} is not allowed (only default 01 and extended 03; 02 is the programming session)` };
+      : { ok: false, reason: `session 10 ${sub || '??'} is not allowed (only default 01 and extended 03; 02 and KWP2000 85 are programming sessions)` };
   }
   if (CLEAR_SERVICES[service]) {
     return allowClear

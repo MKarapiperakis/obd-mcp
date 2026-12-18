@@ -106,7 +106,7 @@ ${RULES}`,
 1. ${CONNECT(a)} The car's make decides which modules can be read, so if it isn't known, ask for it (once, still optional: without it only the engine and gearbox are read).
 2. Tell me in one sentence that this only reads data and changes nothing in the car. Then call read_module_codes.
 3. Show one table: Module, Code (as returned, e.g. C0035-1C), Meaning (plain language, including the failure type after the dash, e.g. 1C = circuit voltage out of range), State (active now / stored / pending; and whether the module has a warning light on for it). Group by module, the modules with codes active now first.
-4. Below the table: which modules answered without codes (healthy), which refused (with the reason), and which gave no answer. Say clearly that "no answer" means the address isn't used on this car (or the module is asleep), not that the system is fault-free; and that the make-specific addresses are from community sources.
+4. Below the table: which modules answered without codes (healthy), which refused (with the reason), and which gave no answer. If some modules answered in KWP2000 (protocol), say once that they are older modules whose codes have no failure type after the dash. Say clearly that "no answer" means the address isn't used on this car (or the module is asleep), not that the system is fault-free; and that the make-specific addresses are from community sources.
 5. End with what needs attention, most important first. Airbag, ABS/brake and power steering faults come first: say whether it is safe to drive or should be checked before driving. For codes that are only stored and not active, explain they may be old (e.g. a past low battery), and that a garage can confirm whether they return.
 
 ${RULES}`,
@@ -121,7 +121,7 @@ ${RULES}`,
 1. ${CONNECT(a)} The car's make decides which modules can be read, so if it isn't known, ask for it (once, still optional: without it only the engine and gearbox are read).
 2. Tell me in one sentence that this only reads data and changes nothing in the car. Then call read_module_summary.
 3. Show one table, one row per module that answered: Module, Fault codes, Faults it can detect (supported_codes), Self-tests not run since last clear (count and %), and a short Comment. Modules with fault codes first.
-4. Interpret the self-test column: a module with most of its tests not run (roughly above 50 %) had its codes cleared recently or was replaced, unless the car has only been driven a few minutes since; some modules (e.g. parking aid, climate) only test under specific conditions, so a moderate share is normal there. If one module is much higher than the others, point it out.
+4. Interpret the self-test column: a module with most of its tests not run (roughly above 50 %) had its codes cleared recently or was replaced, unless the car has only been driven a few minutes since; some modules (e.g. parking aid, climate) only test under specific conditions, so a moderate share is normal there. If one module is much higher than the others, point it out. Modules that answered in KWP2000 (protocol) only give the code count: show "n/a (KWP2000)" in the self-test column.
 5. Below the table, list in one line the modules that refused and the ones that didn't answer ("no answer" is not "no fault"; the make-specific addresses are from community sources).
 6. If any module has fault codes, offer to read them in detail (read_module_codes). If I want every code one module can detect, call read_module_summary with that module's address.
 

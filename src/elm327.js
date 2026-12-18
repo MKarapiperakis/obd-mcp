@@ -24,7 +24,9 @@ import { EventEmitter } from 'node:events';
 import { openTransport } from './transports.js';
 import { PIDS, PID_BY_NAME, decodeDtcBytes, decodeMonitorStatus } from './pids.js';
 import { checkRequest } from './safety.js';
-import { decodeUdsDtcs, decodeDtcCount, summariseSupported, NEGATIVE_REPLIES, FAULT_MASK_HEX } from './modules.js';
+import {
+  decodeUdsDtcs, decodeDtcCount, summariseSupported, decodeKwpDtcs, NEGATIVE_REPLIES, FAULT_MASK_HEX, KWP_DTC_REQUESTS,
+} from './modules.js';
 
 // After a command times out, how long the next command waits for the adapter's late ">"
 // before going ahead anyway. See #drainLateReply().
@@ -438,9 +440,10 @@ export class Elm327 extends EventEmitter {
 
   // -----------------------------------------------------------------------------------
   // Send UDS requests to several control modules. `modules` is a list of { tx, rx, name }
-  // (see modules.js), `requests` the UDS requests to send to each, e.g. ['19 02 AF'].
-  // Returns one entry per module: { ...module, replies: { '19 02 AF': '<raw reply>' } }
-  // (a request that timed out gets 'NO DATA').
+  // (see modules.js), `requests` the UDS requests to send to each, e.g. ['19 02 AF'],
+  // or a function `async (ask) => replies` that decides what to ask next from the
+  // replies so far (the KWP2000 fallback). Returns one entry per module:
+  // { ...module, replies: { '19 02 AF': '<raw reply>' } } (a timeout gives 'NO DATA').
   //
   // Only on CAN cars with 11-bit IDs (protocols 6 and 8), which is almost every car from
   // about 2008 on. For each module:
@@ -471,10 +474,16 @@ export class Elm327 extends EventEmitter {
           await tx(`ATFCSH ${m.tx}`);
           await tx('ATFCSD 30 00 00');
           await tx('ATFCSM 1');
-          const replies = {};
-          for (const r of requests) {
-            replies[r] = await tx(r, timeoutMs).catch(() => 'NO DATA');
-            if (/NO DATA/i.test(replies[r])) break; // nobody there: skip its other requests
+          // A request that times out counts as "no answer".
+          const ask = (r) => tx(r, timeoutMs).catch(() => 'NO DATA');
+          let replies = {};
+          if (typeof requests === 'function') {
+            replies = await requests(ask);
+          } else {
+            for (const r of requests) {
+              replies[r] = await ask(r);
+              if (/NO DATA/i.test(replies[r])) break; // nobody there: skip its other requests
+            }
           }
           results.push({ ...m, replies });
         }
@@ -488,18 +497,48 @@ export class Elm327 extends EventEmitter {
   }
 
   // -----------------------------------------------------------------------------------
-  // Read the fault codes of several modules (UDS 19 02 AF: codes with a fault-related
-  // status, see FAULT_MASK in modules.js). Returns one entry per module:
-  //   { ..., answered: true,  codes: [{ code: 'C0035-1C', active_now, confirmed, ... }] }
-  //   { ..., answered: true,  codes: null, note: 'refused: ...' }
+  // Read the fault codes of several modules: UDS 19 02 AF (codes with a fault-related
+  // status, see FAULT_MASK in modules.js). A module that refuses UDS is asked again in
+  // KWP2000 (18 02 FF 00, then 18 00 FF 00), the older protocol. One entry per module:
+  //   { ..., answered: true,  protocol: 'UDS', codes: [{ code: 'C0035-1C', active_now, ... }] }
+  //   { ..., answered: true,  note: 'refused: ...' }
   //   { ..., answered: false, note: 'no answer ...' }
   // -----------------------------------------------------------------------------------
   async readModuleDtcs(modules) {
-    const req = `19 02 ${FAULT_MASK_HEX}`;
-    return (await this.readModules(modules, [req])).map(({ replies, ...m }) => {
-      const r = Elm327.udsReply(replies[req] ?? 'NO DATA', 0x19, 0x02);
-      return r.bytes ? { ...m, answered: true, codes: decodeUdsDtcs(r.bytes) } : { ...m, ...r };
+    const udsReq = `19 02 ${FAULT_MASK_HEX}`;
+    const results = await this.readModules(modules, (ask) => this.#askWithKwpFallback(ask, udsReq, 0x02));
+    return results.map(({ replies, ...m }) => {
+      const uds = Elm327.udsReply(replies[udsReq], 0x19, 0x02);
+      if (uds.bytes) return { ...m, answered: true, protocol: 'UDS', codes: decodeUdsDtcs(uds.bytes) };
+      const kwp = Elm327.#kwpResult(replies);
+      if (kwp?.bytes) return { ...m, answered: true, protocol: 'KWP2000', codes: decodeKwpDtcs(kwp.bytes) };
+      return { ...m, ...uds, ...(kwp ? { note: `${uds.note}; KWP2000 ${kwp.note}` } : {}) };
     });
+  }
+
+  // Ask in UDS; if the module answers but refuses (7F ...), ask in KWP2000. Only the read
+  // requests in KWP_DTC_REQUESTS are tried, and only on a module that answered.
+  async #askWithKwpFallback(ask, udsReq, udsSub) {
+    const replies = { [udsReq]: await ask(udsReq) };
+    const uds = Elm327.udsReply(replies[udsReq], 0x19, udsSub);
+    if (uds.bytes || !uds.answered || uds.nrc === 0x78) return replies; // fine, nobody there, or busy
+    for (const r of KWP_DTC_REQUESTS) {
+      replies[r] = await ask(r);
+      const kwp = Elm327.udsReply(replies[r], 0x18);
+      if (kwp.bytes || !kwp.answered) break;
+    }
+    return replies;
+  }
+
+  // The KWP2000 reply among the replies: the first positive one, else the last refusal.
+  static #kwpResult(replies) {
+    let last = null;
+    for (const r of KWP_DTC_REQUESTS) {
+      if (!(r in replies)) continue;
+      last = Elm327.udsReply(replies[r], 0x18);
+      if (last.bytes) return last;
+    }
+    return last;
   }
 
   // -----------------------------------------------------------------------------------
@@ -513,12 +552,27 @@ export class Elm327 extends EventEmitter {
   async readModuleSummary(modules, { listCodes = false } = {}) {
     const countReq = `19 01 ${FAULT_MASK_HEX}`;
     const supportedReq = '19 0A';
-    return (await this.readModules(modules, [countReq, supportedReq])).map(({ replies, ...m }) => {
-      const count = Elm327.udsReply(replies[countReq] ?? 'NO DATA', 0x19, 0x01);
-      if (!count.bytes && !count.answered) return { ...m, ...count };
-      const out = { ...m, answered: true, fault_codes: count.bytes ? decodeDtcCount(count.bytes) : null };
-      if (!count.bytes) out.count_note = count.note;
-      const sup = Elm327.udsReply(replies[supportedReq] ?? 'NO DATA', 0x19, 0x0a);
+    const results = await this.readModules(modules, async (ask) => {
+      const replies = await this.#askWithKwpFallback(ask, countReq, 0x01);
+      // The supported list is UDS only: ask for it if the module speaks UDS.
+      if (Elm327.udsReply(replies[countReq], 0x19, 0x01).bytes) replies[supportedReq] = await ask(supportedReq);
+      return replies;
+    });
+    return results.map(({ replies, ...m }) => {
+      const count = Elm327.udsReply(replies[countReq], 0x19, 0x01);
+      if (!count.bytes) {
+        // KWP2000 module: the number of codes comes with the code list; there is no
+        // standard "every supported code" request, so no self-test share.
+        const kwp = Elm327.#kwpResult(replies);
+        if (kwp?.bytes) {
+          return { ...m, answered: true, protocol: 'KWP2000', fault_codes: decodeKwpDtcs(kwp.bytes).length,
+            supported_note: 'not available: this module speaks KWP2000, which has no standard list of supported codes' };
+        }
+        if (!count.answered) return { ...m, ...count };
+        return { ...m, answered: true, fault_codes: null, count_note: kwp ? `${count.note}; KWP2000 ${kwp.note}` : count.note };
+      }
+      const out = { ...m, answered: true, protocol: 'UDS', fault_codes: decodeDtcCount(count.bytes) };
+      const sup = Elm327.udsReply(replies[supportedReq], 0x19, 0x0a);
       if (sup.bytes) {
         Object.assign(out, summariseSupported(sup.bytes));
         if (listCodes) out.supported_list = decodeUdsDtcs(sup.bytes, { faultsOnly: false });
@@ -535,17 +589,19 @@ export class Elm327 extends EventEmitter {
   //   { answered: true,  note: 'refused: ...' }  negative reply 7F <sid> <reason>
   //   { answered: false, note: '...' }           nobody answered / adapter error
   // -----------------------------------------------------------------------------------
-  static udsReply(reply, sid, sub) {
+  static udsReply(reply = 'NO DATA', sid, sub) {
     if (/NO DATA/i.test(reply)) return { answered: false, note: 'no answer (no module at this address on this car, or it is asleep)' };
     if (/BUFFER FULL/i.test(reply)) return { answered: true, note: 'reply too long for this adapter (BUFFER FULL)' };
     if (/\?|ERROR|UNABLE|STOPPED/i.test(reply)) return { answered: false, note: `adapter error: ${reply.replace(/\n/g, ' ')}` };
     const msgs = Elm327.#messages(reply);
-    const ok = msgs.find((m) => m.bytes[0] === sid + 0x40 && m.bytes[1] === sub);
+    // A positive reply is 0x40 + the service, then (UDS) the sub-function echoed back.
+    // KWP2000 service 18 has no sub-function echo: pass `sub` undefined.
+    const ok = msgs.find((m) => m.bytes[0] === sid + 0x40 && (sub === undefined || m.bytes[1] === sub));
     if (ok) return { answered: true, bytes: ok.bytes };
     const neg = msgs.find((m) => m.bytes[0] === 0x7f && m.bytes[1] === sid);
     if (neg) {
       const nrc = neg.bytes[2];
-      return { answered: true, note: `refused: ${NEGATIVE_REPLIES[nrc] ?? `negative reply 0x${(nrc ?? 0).toString(16).toUpperCase()}`}` };
+      return { answered: true, nrc, note: `refused: ${NEGATIVE_REPLIES[nrc] ?? `negative reply 0x${(nrc ?? 0).toString(16).toUpperCase()}`}` };
     }
     return { answered: false, note: `unparsed reply: ${reply.replace(/\n/g, ' ')}` };
   }

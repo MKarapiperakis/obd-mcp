@@ -49,6 +49,7 @@ Diesels differ (no throttle vacuum, different trims); say when a rule doesn't ap
 - U-codes (lost communication) stored in several modules at once often come from a past low battery or a module that was disconnected: mention it, don't overstate it.
 - Airbag, ABS/brake and power steering faults are safety-related: say whether the car is safe to drive or should be checked first. A stored airbag crash or deployment code on a used car points to a past accident.
 - `no_answer` means no module at that address on this car (or it was asleep): not "no fault". The make-specific addresses come from community sources, so say so when a module the user expects is missing.
+- **KWP2000 modules.** Older modules (many Hyundai/Kia and others before about 2015) don't speak UDS; the tools then ask them in KWP2000, the protocol before UDS, and mark them `protocol: "KWP2000"`. Their codes have no failure type (`C0031`, not `C0031-1C`), and their states come from the KWP2000 status: present now, stored, or intermittent. `read_module_summary` only gives their code count (KWP2000 has no standard list of supported codes, so no self-test share).
 - `clear_fault_codes` only clears the engine's OBD codes. It doesn't clear ABS, airbag or other module codes; for those, a garage or a dedicated tool for the make, after the repair.
 
 ## Module overview (`read_module_summary`)

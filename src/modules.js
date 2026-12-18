@@ -164,6 +164,43 @@ export function decodeUdsDtcs(bytes, { faultsOnly = true } = {}) {
   return codes;
 }
 
+// -------------------------------------------------------------------------------------
+// KWP2000 (ISO 14230), the protocol before UDS. Many modules from before ~2015 (e.g.
+// Hyundai/Kia) speak it over the same CAN addresses and refuse UDS 19 ("service not
+// supported"). Their fault codes are read with service 18:
+//   request  18 <which codes> <group high> <group low>
+//            02 FF 00 = identified codes, all groups; some modules only accept 00 FF 00
+//   reply    58 <number of codes> then 3 bytes per code: <2 code bytes> <status>
+// The 2 code bytes are the usual code (C1611), without the failure type UDS adds.
+// The status byte (ISO 14230-3):
+//   bits 5-6  storage state: 11 = present now, 01 = stored (not present now),
+//             10 = maturing / intermittent, 00 = no fault
+//   bit 7     warning lamp requested
+// Manufacturers use the lower bits their own way, so only these bits are decoded.
+// -------------------------------------------------------------------------------------
+export const KWP_DTC_REQUESTS = ['18 02 FF 00', '18 00 FF 00'];
+
+export function decodeKwpDtcs(bytes) {
+  const codes = [];
+  for (let i = 2; i + 2 < bytes.length; i += 3) {
+    const [h, m, st] = bytes.slice(i, i + 3);
+    if (h === 0 && m === 0) continue;                     // padding
+    const state = (st >> 5) & 3;
+    if (state === 0) continue;                            // "no fault" entry
+    const code = decodeDtcBytes([h, m])[0];
+    if (!code) continue;
+    codes.push({
+      code,
+      active_now: state === 3,
+      pending: state === 2,
+      confirmed: state === 3 || state === 1,
+      warning_light: !!(st & 0x80),
+      status_byte: hex(st),
+    });
+  }
+  return codes;
+}
+
 // Reply to 19 01: 59 01 <availability mask> <format> <count high> <count low>.
 export function decodeDtcCount(bytes) {
   return bytes.length >= 6 ? bytes[4] * 256 + bytes[5] : null;

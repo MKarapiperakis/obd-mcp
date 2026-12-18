@@ -160,6 +160,7 @@ server.registerTool('list_adapters', {
   serial_ports: await listSerialPorts(),
   hints: {
     simulator: 'sim',
+    simulator_older_car: 'sim:kia (a 2013 Kia whose modules speak KWP2000)',
     wifi_elm327: 'tcp://192.168.0.10:35000',
     windows_bluetooth: 'COMx (the outgoing port of the paired adapter)',
     linux_bluetooth: '/dev/rfcomm0 (bind with: sudo rfcomm bind 0 <MAC>)',
@@ -170,7 +171,7 @@ server.registerTool('list_adapters', {
 // .describe() = extra help text Claude sees for that argument.
 // If Claude sends the wrong type, the SDK rejects the call before our handler runs.
 server.registerTool('connect', {
-  description: 'Connect to the OBD-II adapter. target is "sim" for the simulator, "tcp://host:port" for WiFi adapters, or a serial path like COM5 or /dev/rfcomm0. The car ignition should be ON.',
+  description: 'Connect to the OBD-II adapter. target is "sim" for the simulator ("sim:kia" for an older car whose modules speak KWP2000), "tcp://host:port" for WiFi adapters, or a serial path like COM5 or /dev/rfcomm0. The car ignition should be ON.',
   inputSchema: {
     target: z.string(),
     baud_rate: z.number().int().optional().describe('Serial only. Most ELM327 clones use 38400; some use 9600 or 115200.'),
@@ -274,7 +275,7 @@ const reason = (note) => (note ?? '').replace(/^refused: /, '');
 // gearbox...) plus the make's modules (ABS, airbag, cluster...), see modules.js. The make
 // comes from set_vehicle, or else from the VIN. Read-only: 19 02 only reads.
 server.registerTool('read_module_codes', {
-  description: 'Read fault codes from every control module this server knows for the car\'s make (engine, gearbox, ABS, airbag, power steering, instrument cluster, body...), not only the engine. Shows faults behind the ABS, airbag and other warning lights. Codes look like C0035-1C (code + failure type). Read-only. Needs a CAN car (about 2008 on). Explain each code in plain language, say which module it comes from, and whether it is active now or only stored.',
+  description: 'Read fault codes from every control module this server knows for the car\'s make (engine, gearbox, ABS, airbag, power steering, instrument cluster, body...), not only the engine. Shows faults behind the ABS, airbag and other warning lights. Codes look like C0035-1C (code + failure type) on UDS modules; older modules that only speak KWP2000 (e.g. Hyundai/Kia before ~2015) are asked again in KWP2000 and give codes without the failure type (C0031). Read-only. Needs a CAN car (about 2008 on). Explain each code in plain language, say which module it comes from, and whether it is active now or only stored.',
 }, guard(async () => {
   const { modules, make, note } = await moduleTargets();
   const results = await elm.readModuleDtcs(modules);
@@ -289,7 +290,7 @@ server.registerTool('read_module_codes', {
       total_codes: answered.reduce((n, m) => n + m.codes.length, 0),
       codes_active_now: answered.reduce((n, m) => n + m.codes.filter((c) => c.active_now).length, 0),
     },
-    modules: answered.map((m) => ({ module: m.name, address: address(m), codes: m.codes })),
+    modules: answered.map((m) => ({ module: m.name, address: address(m), protocol: m.protocol, codes: m.codes })),
     refused: results.filter((m) => m.answered && !m.codes).map((m) => ({ module: m.name, address: address(m), reason: reason(m.note) })),
     no_answer: noAnswer(results),
   });
@@ -299,7 +300,7 @@ server.registerTool('read_module_codes', {
 // The status bytes of the supported codes give a per-module "readiness": the share of
 // self-tests that haven't run since the module's codes were last cleared.
 server.registerTool('read_module_summary', {
-  description: 'Quick overview of every control module this server knows for the car\'s make: how many fault codes each has, how many faults it can detect, and how many of its self-tests have not run since its codes were last cleared (a per-module readiness: a high percentage means its codes were cleared recently, e.g. before a sale). Read-only. Needs a CAN car (about 2008 on). Pass module (an address from a previous result, e.g. "713") to also list every code that one module supports.',
+  description: 'Quick overview of every control module this server knows for the car\'s make: how many fault codes each has, how many faults it can detect, and how many of its self-tests have not run since its codes were last cleared (a per-module readiness: a high percentage means its codes were cleared recently, e.g. before a sale). KWP2000 modules (older cars) give only the code count. Read-only. Needs a CAN car (about 2008 on). Pass module (an address from a previous result, e.g. "713") to also list every code that one module supports.',
   inputSchema: {
     module: z.string().regex(/^[0-9A-Fa-f]{3}$/).optional().describe('Request address of one module, e.g. "713", to read only that module and list every code it supports'),
   },
@@ -322,6 +323,7 @@ server.registerTool('read_module_summary', {
     modules: answered.filter((m) => m.fault_codes != null || m.supported_codes != null).map((m) => ({
       module: m.name,
       address: address(m),
+      protocol: m.protocol ?? null,
       fault_codes: m.fault_codes,
       supported_codes: m.supported_codes ?? null,
       self_tests_not_run_since_clear: m.self_tests_not_run_since_clear ?? null,

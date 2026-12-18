@@ -34,7 +34,7 @@ npm test
 
 `npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, cut-off sensor replies, unknown sensor names, the mileage counters (including a multi-frame engine run time and what clearing codes resets), two overlapping connects and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results, including setting the car model and exporting a PDF report (in English and in another language, with and without the readings appendix, and that a file name can't escape the report folder). It also checks that misspelled sensor names are caught, that a log stopped mid-reading doesn't leak into the next one, that a log with a cut-off last line can still be analysed, and that `analyse_log` refuses files outside the log folder. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
 
-The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean), one unfinished readiness self-test and a consistent mileage history (98,450 km on the ECU odometer, 2,140 engine hours), so every feature can be tried at a desk. It answers the way a modern CAN car does, including long replies split over several lines (the VIN, three or more fault codes, or the engine run time).
+The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean), one unfinished readiness self-test and a consistent mileage history (98,450 km on the ECU odometer, 2,140 engine hours), so every feature can be tried at a desk. It answers the way a modern CAN car does, including long replies split over several lines (the VIN, three or more fault codes, or the engine run time). `sim` plays a VW whose control modules (ABS, airbag...) speak UDS; `sim:kia` plays a 2013 Kia whose modules only speak KWP2000, the older protocol, to try the module commands on an older car.
 
 ## Connect it to Claude
 
@@ -207,7 +207,7 @@ Notes:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OBD_TARGET` | none | Connect automatically on start: `sim`, `COM5`, `/dev/rfcomm0`, `tcp://192.168.0.10:35000` |
+| `OBD_TARGET` | none | Connect automatically on start: `sim`, `sim:kia`, `COM5`, `/dev/rfcomm0`, `tcp://192.168.0.10:35000` |
 | `OBD_BAUD` | `38400` | Serial speed. Try `9600` or `115200` if connecting times out |
 | `OBD_MCP_LOG_DIR` | `~/obd-mcp-logs` | Where drive logs (`.jsonl`) are saved |
 | `OBD_MCP_REPORT_DIR` | `~/obd-mcp-reports` | Where exported conversation reports (`.pdf`) are saved |
@@ -224,7 +224,7 @@ Notes:
 | `read_live_data` | Current values: rpm, speed, temperatures, load, fuel trims, voltage, fuel level (or the sensors you name). A misspelled name gets a note; the other sensors are still read |
 | `read_all_sensors` | Every sensor the server knows, read once: the ones the car reports (value and unit) and a list of the ones it doesn't support |
 | `read_fault_codes` | Stored trouble codes such as `P0171`. Claude explains what they mean |
-| `read_module_codes` | Fault codes from every control module the server knows for the car's make (UDS `19 02`, fault statuses only): engine, gearbox, ABS, airbag, power steering, cluster, body. Make from `set_vehicle` or the VIN. CAN cars only. Module addresses: `src/modules.js` |
+| `read_module_codes` | Fault codes from every control module the server knows for the car's make (UDS `19 02`, fault statuses only; older modules that refuse UDS are asked again in KWP2000, `18`): engine, gearbox, ABS, airbag, power steering, cluster, body. Make from `set_vehicle` or the VIN. CAN cars only. Module addresses: `src/modules.js` |
 | `read_module_summary` | Per module: number of fault codes (UDS `19 01`), number of faults it can detect and how many of its self-tests haven't run since its codes were cleared (`19 0A`). With `module`, also every code that module supports |
 | `read_readiness` | Check-engine light on/off, code count, and emissions readiness monitors (self-tests) |
 | `clear_fault_codes` | Clears codes and the check-engine light. Requires `confirm: true`; also resets readiness monitors |
@@ -297,10 +297,11 @@ Add an entry to `PIDS` in `src/pids.js` with the formula from the [OBD-II PID li
 |---|---|
 | OBD modes `01`, `02`, `03`, `06`, `07`, `09`, `0A` | Live data, freeze frames, fault codes, test results, vehicle info |
 | UDS `19`, `22` | Read fault code information, read data by identifier |
+| KWP2000 `17`, `18`, `1A`, `21` | The same reads on older modules (KWP2000, the protocol before UDS): fault codes, ECU identification, data |
 | UDS `10 01`, `10 03`, `3E` | Default and extended diagnostic session (needed by some reads), keep-alive |
 | OBD `04`, UDS `14` | Clear fault codes: **only** through `clear_fault_codes` with `confirm: true` |
 
-Everything else is refused before it reaches the adapter, including writes (`2E`), actuator control (`2F`), routines (`31`), security access (`27`), ECU reset (`11`), reprogramming (`34`–`38`, `3D`), the programming session (`10 02`), raw CAN mode (`ATCAF0`) and OBDLink raw-frame commands (`ST...`). Claude is also told (server instructions, skill, workflows) never to recommend such actions with any tool, and to point to a garage instead.
+Everything else is refused before it reaches the adapter, including writes (`2E`, KWP2000 `3B`), KWP2000 actuator control and routines (`30`, `31`–`33`), actuator control (`2F`), routines (`31`), security access (`27`), ECU reset (`11`), reprogramming (`34`–`38`, `3D`), the programming session (`10 02`), raw CAN mode (`ATCAF0`) and OBDLink raw-frame commands (`ST...`). Claude is also told (server instructions, skill, workflows) never to recommend such actions with any tool, and to point to a garage instead.
 
 ## Live Demo
 

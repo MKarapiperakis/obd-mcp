@@ -161,6 +161,17 @@ const oneModule = await call('read_module_summary', { module: '715' });
 check(oneModule?.modules?.length === 1 && oneModule.modules[0].supported_list?.length === 30
   && oneModule.modules[0].supported_list[0].status === 'stored fault', 'with module, it lists every code that module supports');
 await call('read_module_summary', { module: '7A3' }, { expectError: true });
+// The same tools on an older car (sim:kia) whose modules only speak KWP2000.
+await call('connect', { target: 'sim:kia' });
+await call('set_vehicle', { make: 'Kia', model: 'Ceed', year: '2013' });
+const kiaCodes = await call('read_module_codes');
+const kiaAirbag = kiaCodes?.modules?.find((m) => m.address === '7D2/7DA');
+check(/Hyundai/.test(kiaCodes?.make?.profile ?? '') && kiaAirbag?.protocol === 'KWP2000' && kiaAirbag.codes?.[0]?.code === 'B1620',
+  'read_module_codes falls back to KWP2000 on the Kia');
+const kiaSum = await call('read_module_summary');
+check(kiaSum?.modules?.find((m) => m.address === '7D2/7DA')?.fault_codes === 1, 'read_module_summary counts KWP2000 codes');
+await call('connect', { target: 'sim' });
+await call('set_vehicle', { make: 'Volkswagen', model: 'Golf', year: '2015', engine: '1.4 TSI', fuel: 'petrol' });
 const afterModules = await call('read_live_data', { sensors: ['rpm'] });
 check(afterModules?.data?.rpm?.value > 0, 'OBD reads go to the engine again after reading modules');
 

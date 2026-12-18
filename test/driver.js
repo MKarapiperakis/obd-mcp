@@ -16,7 +16,7 @@ import { EventEmitter } from 'node:events';
 import { Elm327 } from '../src/elm327.js';
 import { Simulator } from '../src/simulator.js';
 import { checkRequest } from '../src/safety.js';
-import { findMakeProfile, modulesFor, decodeUdsDtcs, summariseSupported } from '../src/modules.js';
+import { findMakeProfile, modulesFor, decodeUdsDtcs, summariseSupported, decodeKwpDtcs } from '../src/modules.js';
 
 let failures = 0;
 function check(ok, message) {
@@ -289,14 +289,56 @@ console.log('Module summary');
   check(by['7E1']?.fault_codes === 0 && by['7E1'].percent_not_run === 0, 'gearbox: no codes, every test run');
   check(by['7E2']?.answered && by['7E2'].fault_codes === null && /not supported/.test(by['7E2'].count_note ?? ''), 'module without UDS: refused');
   check(by['712']?.answered === false, 'unused address: no answer');
-  // 14 addresses asked for the count; only the 6 that answered (7E0, 7E1, 7E2, 713, 714,
-  // 715) are asked for the longer supported list.
+  // 14 addresses asked for the count; only the 5 that answered in UDS (7E0, 7E1, 713, 714,
+  // 715) are asked for the longer supported list (7E2 refuses UDS).
   const n = (r) => sent.filter((c) => c === r).length;
-  check(n('19 01 AF') === 14 && n('19 0A') === 6, `19 0A only sent to modules that answered (${n('19 01 AF')} / ${n('19 0A')})`);
+  check(n('19 01 AF') === 14 && n('19 0A') === 5, `19 0A only sent to modules that answered (${n('19 01 AF')} / ${n('19 0A')})`);
   const codes = await elm.readModuleDtcs(vw);
   check(codes.every((m) => !m.codes || m.codes.every((c) => c.status_byte !== '50')), 'fault lists contain no "not tested" codes');
   const one = await elm.readModuleSummary(vw.filter((m) => m.tx === '715'), { listCodes: true });
   check(one[0]?.supported_list?.length === 30 && one[0].supported_list[0].code === 'B0001-13', 'listing one module returns all its supported codes');
+}
+
+// ---- KWP2000 fallback (older modules, e.g. Hyundai/Kia before ~2015) -----------------
+console.log('KWP2000 modules');
+{
+  // 58 <count>, then 2 code bytes + status: E0 = present now + lamp, 20 = stored,
+  // 40 = intermittent, 00 = "no fault" entry (skipped).
+  const k = decodeKwpDtcs([0x58, 4, 0x96, 0x20, 0xe0, 0x40, 0x31, 0x20, 0x01, 0x71, 0x40, 0x01, 0x72, 0x00]);
+  check(same(k.map((c) => c.code), ['B1620', 'C0031', 'P0171']), `KWP2000 codes decoded, "no fault" entry skipped (${k.map((c) => c.code)})`);
+  check(k[0].active_now && k[0].warning_light && !k[1].active_now && k[1].confirmed && k[2].pending,
+    'KWP2000 states: present now + lamp / stored / intermittent');
+
+  const sim = new Simulator({ car: 'kia' });
+  const { elm, adapter } = await connected({ sim });
+  const kia = findMakeProfile(null, await elm.readVin());
+  check(kia.profile?.id === 'hyundai_kia', `make from the Kia VIN (${kia.source})`);
+  const sent = [];
+  const write = adapter.write.bind(adapter);
+  adapter.write = (x) => { sent.push(x.trim()); write(x); };
+  const mods = Object.fromEntries((await elm.readModuleDtcs(modulesFor(kia.profile))).map((m) => [m.tx, m]));
+  check(mods['7E0']?.protocol === 'KWP2000' && mods['7E0'].codes?.[0]?.code === 'P0171', 'engine refuses UDS, answers in KWP2000');
+  check(mods['7D2']?.codes?.[0]?.code === 'B1620' && mods['7D2'].codes[0].active_now, 'airbag: B1620 present now');
+  check(mods['7D1']?.codes?.[0]?.code === 'C0031' && !mods['7D1'].codes[0].active_now, 'ABS: C0031 stored');
+  check(mods['7D4']?.codes?.[0]?.code === 'C1290', 'a module that only accepts 18 00 FF 00 is read with the second format');
+  check(mods['7C6']?.answered && same(mods['7C6'].codes, []), 'cluster: answers in KWP2000, no codes');
+  check(mods['7A0']?.answered === false, 'unused address: no answer, and no KWP2000 request sent to it');
+  const toBody = sent.slice(sent.indexOf('ATSH 7A0'), sent.indexOf('ATSH 7A0') + 7);
+  check(!toBody.some((c) => c.startsWith('18')), `KWP2000 is only tried on modules that answered (${toBody.join(' | ')})`);
+  check(sim.header === '7DF' && typeof (await elm.readPid('rpm')).value === 'number', 'engine reads work again afterwards');
+
+  const sum = Object.fromEntries((await elm.readModuleSummary(modulesFor(kia.profile))).map((m) => [m.tx, m]));
+  check(sum['7D2']?.protocol === 'KWP2000' && sum['7D2'].fault_codes === 1 && /KWP2000/.test(sum['7D2'].supported_note ?? ''),
+    'summary on a KWP2000 module: code count, no supported list');
+  check(sent.filter((c) => c === '19 0A').length === 0, 'the UDS supported-list request is never sent to the KWP2000 car');
+
+  // A VW (UDS) module must not be asked in KWP2000.
+  const { elm: vwElm, adapter: vwAdapter } = await connected();
+  const vwSent = [];
+  const vwWrite = vwAdapter.write.bind(vwAdapter);
+  vwAdapter.write = (x) => { vwSent.push(x.trim()); vwWrite(x); };
+  await vwElm.readModuleDtcs([{ tx: '713', rx: '77D', name: 'ABS' }]);
+  check(!vwSent.some((c) => c.startsWith('18')), 'modules that speak UDS are never asked in KWP2000');
 }
 
 // ---- Read-only guard: nothing that could change the car may reach the adapter ----------
@@ -317,6 +359,8 @@ console.log('Read-only guard');
     ['14 FF FF FF', 'UDS clear codes without confirmation'], ['ATCAF0', 'raw CAN mode'],
     ['ATPP 0C SV 23', 'persistent adapter setting'], ['STPX h:7E0, d:2E F1 90', 'OBDLink raw frame'],
     ['10', 'session without a type'], ['', 'empty command'],
+    ['3B 90 57 56 57', 'KWP2000 write by local identifier'], ['30 10 07 01', 'KWP2000 actuator control'],
+    ['32 01', 'KWP2000 stop routine'], ['10 85', 'KWP2000 programming session'],
   ]) {
     const err = await elm.send(cmd).then(() => null, (e) => e);
     check(/^Blocked by the read-only guard/.test(err?.message ?? ''), `${what} is blocked (${err?.message ?? 'was sent!'})`);
@@ -324,7 +368,8 @@ console.log('Read-only guard');
   check(sent.length === 0, `no blocked command reached the adapter (${JSON.stringify(sent)})`);
 
   // Read services still pass.
-  for (const cmd of ['010C', '03', '0902', '19 02 FF', '22 F1 90', '10 03', '10 01', '3E 00', 'ATSH 7E1', 'ATCRA 7E9']) {
+  for (const cmd of ['010C', '03', '0902', '19 02 FF', '22 F1 90', '10 03', '10 01', '3E 00', 'ATSH 7E1', 'ATCRA 7E9',
+    '18 02 FF 00', '17 01 71', '1A 90', '21 01']) {
     check(checkRequest(cmd).ok, `${cmd} is allowed`);
   }
   check(checkRequest('04', { allowClear: true }).ok && checkRequest('14FFFFFF', { allowClear: true }).ok,

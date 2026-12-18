@@ -116,9 +116,9 @@ class SerialTransport extends EventEmitter {
 //   This makes sure the driver handles replies arriving later, as they do for real.
 // -------------------------------------------------------------------------------------
 class SimTransport extends EventEmitter {
-  static async open() {
+  static async open(car) {
     const t = new SimTransport();
-    t.sim = new Simulator();
+    t.sim = new Simulator({ car });
     return t;
   }
 
@@ -156,12 +156,14 @@ export async function listSerialPorts() {
 
 // -------------------------------------------------------------------------------------
 // The single entry point: pick the right transport from a "target" string.
-//   "sim"                       -> simulator
+//   "sim"                       -> simulator (a VW whose modules speak UDS)
+//   "sim:kia"                   -> simulator playing a 2013 Kia (modules speak KWP2000)
 //   "tcp://192.168.0.10:35000"  -> WiFi (port defaults to 35000 if left out)
 //   anything else               -> serial port path ("COM5", "/dev/rfcomm0")
 // -------------------------------------------------------------------------------------
 export async function openTransport(target, baudRate = 38400) {
-  if (target === 'sim') return SimTransport.open();
+  if (target === 'sim') return SimTransport.open('vw');
+  if (target === 'sim:kia') return SimTransport.open('kia');
 
   if (target.startsWith('tcp://')) {
     // "tcp://192.168.0.10:35000" -> remove "tcp://" -> split at ":" -> ["192.168.0.10", "35000"]

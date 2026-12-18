@@ -72,7 +72,12 @@ export class Simulator {
   // odometerKm / engineHours: the car's lifetime counters (PIDs A6 and 7F). The defaults
   // fit together (98,450 km in 2,140 engine hours = 46 km/h on average). Pass null to
   // simulate a car that doesn't report one.
-  constructor({ dtcs = [[0x01, 0x71]], odometerKm = 98450.3, engineHours = 2140, modules = null } = {}) {
+  constructor({ dtcs = [[0x01, 0x71]], odometerKm = 98450.3, engineHours = 2140, modules = null, car = 'vw' } = {}) {
+    // Which car to play: 'vw' (default: a VW whose modules speak UDS) or 'kia' (a
+    // 2013-style Kia whose modules only speak KWP2000, the older protocol).
+    this.car = car;
+    this.vin = car === 'kia' ? 'KNAFX411BD5000001' : 'WVWZZZ1KZ6W000001'; // made-up VINs in a realistic format
+
     // Remember when the "engine" started, so values can change over time.
     this.start = Date.now();
 
@@ -112,6 +117,22 @@ export class Simulator {
     //   7E1 (gearbox) and 714 (cluster): no codes, every test run.
     //   7E2: doesn't speak UDS (refuses, 7F 19 11). Every other address: NO DATA.
     // The engine (7E0) reports this.dtcs, the same codes as mode 03 (see #udsCodes).
+    // The Kia: every module speaks KWP2000 only (refuses UDS 19 with 7F 19 11). Each KWP
+    // code: 2 code bytes + a status byte (bits 5-6: 11 present now, 01 stored; bit 7 lamp).
+    //   Engine (7E0):  this.dtcs, present now with the check-engine light (E0)
+    //   7E1 gearbox, 7C6 cluster: no codes
+    //   7D1 ABS:       C0031 stored, not present now (20)
+    //   7D2 airbag:    B1620 present now, airbag light on (E0)
+    //   7D4 steering:  C1290 present now (60); only accepts the older request 18 00 FF 00
+    if (car === 'kia' && !modules) {
+      modules = {
+        '7E1': { kwp: true, faults: [] },
+        '7C6': { kwp: true, faults: [] },
+        '7D1': { kwp: true, faults: [[0x40, 0x31, 0x20]] },
+        '7D2': { kwp: true, faults: [[0x96, 0x20, 0xe0]] },
+        '7D4': { kwp: true, faults: [[0x52, 0x90, 0x60]], formats: ['00'] },
+      };
+    }
     this.modules = modules ?? {
       '713': { letter: 0x40, faults: [[0x40, 0x35, 0x1c, 0xaf], [0xc1, 0x00, 0x00, 0x28]], supported: 40, notRun: 2 },
       '715': { letter: 0x80, faults: [[0x80, 0x01, 0x13, 0x28]], supported: 30, notRun: 20 },
@@ -125,6 +146,7 @@ export class Simulator {
   // (no module) / 'not_uds'. The faults come first; the rest are made-up codes that passed
   // their test (status 00) or haven't been tested since the last clear (status 50).
   #udsCodes(header) {
+    if (this.#kwpModule(header)) return 'not_uds';
     const mod = header === '7E0' || header === '7DF'
       ? { letter: 0x01, faults: this.dtcs.map(([a, b]) => [a, b, 0x00, 0xaf]), supported: 60,
         notRun: this.monitorsReset ? 60 - this.dtcs.length : 3 } // codes cleared: nothing tested yet
@@ -133,6 +155,16 @@ export class Simulator {
     const others = Array.from({ length: Math.max(0, mod.supported - mod.faults.length) },
       (_, i) => [mod.letter, 0xa0 + i, 0x00, i < mod.notRun ? 0x50 : 0x00]);
     return [...mod.faults, ...others];
+  }
+
+  // The KWP2000 module at `header`, or null if it speaks UDS or isn't there. On the Kia
+  // the engine is a KWP2000 module too, reporting this.dtcs.
+  #kwpModule(header) {
+    if (header === '7E0' || header === '7DF') {
+      return this.car === 'kia' ? { kwp: true, faults: this.dtcs.map(([a, b]) => [a, b, 0xe0]) } : null;
+    }
+    const mod = this.modules[header];
+    return mod?.kwp ? mod : null;
   }
 
   // -----------------------------------------------------------------------------------
@@ -204,6 +236,17 @@ export class Simulator {
       return '7F 19 12'; // sub-function not supported
     }
 
+    // ---- KWP2000 18: fault codes by status, on a KWP2000 module -----------------------
+    //   18 <format> FF 00  ->  58 <number of codes> then 3 bytes per code
+    // A UDS module doesn't know this service (7F 18 11). A module may accept only some
+    // formats (7F 18 12 = this request format isn't supported).
+    if (cmd.startsWith('18')) {
+      const mod = this.#kwpModule(this.header);
+      if (!mod) return this.#udsCodes(this.header) === undefined ? 'NO DATA' : '7F 18 11';
+      if (!(mod.formats ?? ['02', '00']).includes(cmd.slice(2, 4))) return '7F 18 12';
+      return canReply([0x58, mod.faults.length, ...mod.faults.flat()]);
+    }
+
     // The OBD requests below go to the engine (7DF broadcast or 7E0). Another module
     // doesn't answer them, as in a real car.
     if (this.header !== '7DF' && this.header !== '7E0') return 'NO DATA';
@@ -236,8 +279,7 @@ export class Simulator {
     // "49 02 01" = reply to mode 09, PID 02, message number 1. 20 bytes in total, so it
     // comes back over several lines, like on a real CAN car.
     if (cmd === '0902') {
-      const vin = 'WVWZZZ1KZ6W000001'; // made-up VIN in a realistic format
-      return canReply([0x49, 0x02, 0x01, ...[...vin].map((c) => c.charCodeAt(0))]);
+      return canReply([0x49, 0x02, 0x01, ...[...this.vin].map((c) => c.charCodeAt(0))]);
     }
 
     // ---- Mode 01: live data -----------------------------------------------------------
