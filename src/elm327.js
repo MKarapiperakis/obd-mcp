@@ -24,7 +24,7 @@ import { EventEmitter } from 'node:events';
 import { openTransport } from './transports.js';
 import { PIDS, PID_BY_NAME, decodeDtcBytes, decodeMonitorStatus } from './pids.js';
 import { checkRequest } from './safety.js';
-import { decodeUdsDtcs, NEGATIVE_REPLIES } from './modules.js';
+import { decodeUdsDtcs, decodeDtcCount, summariseSupported, NEGATIVE_REPLIES, FAULT_MASK_HEX } from './modules.js';
 
 // After a command times out, how long the next command waits for the adapter's late ">"
 // before going ahead anyway. See #drainLateReply().
@@ -437,11 +437,10 @@ export class Elm327 extends EventEmitter {
   }
 
   // -----------------------------------------------------------------------------------
-  // Read the fault codes of several control modules (UDS 19 02 FF: "all codes, any
-  // status"). `modules` is a list of { tx, rx, name } (see modules.js). Returns one entry
-  // per module:
-  //   { ..., answered: true,  codes: [{ code: 'C0035-1C', active_now, confirmed, ... }] }
-  //   { ..., answered: false, note: 'no answer ...' }
+  // Send UDS requests to several control modules. `modules` is a list of { tx, rx, name }
+  // (see modules.js), `requests` the UDS requests to send to each, e.g. ['19 02 AF'].
+  // Returns one entry per module: { ...module, replies: { '19 02 AF': '<raw reply>' } }
+  // (a request that timed out gets 'NO DATA').
   //
   // Only on CAN cars with 11-bit IDs (protocols 6 and 8), which is almost every car from
   // about 2008 on. For each module:
@@ -452,8 +451,9 @@ export class Elm327 extends EventEmitter {
   //                  right for the OBD range)
   // Everything runs as one exclusive block and the default settings are restored at the
   // end, even after an error, so the next OBD request goes to the engine as usual.
+  // Each request still passes the read-only guard (see #transmit).
   // -----------------------------------------------------------------------------------
-  async readModuleDtcs(modules) {
+  async readModules(modules, requests, timeoutMs = 8000) {
     const protocol = String(this.info.protocol ?? '');
     if (!/^A?[68]$/i.test(protocol)) {
       throw new Error(`Reading other modules needs a CAN car with 11-bit addresses (protocol 6 or 8); this car uses protocol ${protocol || 'unknown'}.`);
@@ -466,19 +466,17 @@ export class Elm327 extends EventEmitter {
           await tx(`ATCRA ${m.rx}`);
           // Flow control: header = this module, data "30 00 00" = send everything, no
           // pause, mode 1 = use our header and data (the adapter wants the header first).
-          // Some clones answer "?": then only short replies (one code) come through,
+          // Some clones answer "?": then only short replies (one frame) come through,
           // which is still useful.
           await tx(`ATFCSH ${m.tx}`);
           await tx('ATFCSD 30 00 00');
           await tx('ATFCSM 1');
-          let reply;
-          try {
-            reply = await tx('19 02 FF', 5000);
-          } catch (e) {
-            results.push({ ...m, answered: false, note: `no answer (${e.message})` });
-            continue;
+          const replies = {};
+          for (const r of requests) {
+            replies[r] = await tx(r, timeoutMs).catch(() => 'NO DATA');
+            if (/NO DATA/i.test(replies[r])) break; // nobody there: skip its other requests
           }
-          results.push({ ...m, ...Elm327.#parseModuleDtcs(reply) });
+          results.push({ ...m, replies });
         }
       } finally {
         // Back to the defaults: broadcast header 7DF, automatic reply filter, automatic
@@ -489,17 +487,65 @@ export class Elm327 extends EventEmitter {
     });
   }
 
-  // Turn the reply to 19 02 FF into { answered, codes } or { answered, note }.
-  static #parseModuleDtcs(reply) {
+  // -----------------------------------------------------------------------------------
+  // Read the fault codes of several modules (UDS 19 02 AF: codes with a fault-related
+  // status, see FAULT_MASK in modules.js). Returns one entry per module:
+  //   { ..., answered: true,  codes: [{ code: 'C0035-1C', active_now, confirmed, ... }] }
+  //   { ..., answered: true,  codes: null, note: 'refused: ...' }
+  //   { ..., answered: false, note: 'no answer ...' }
+  // -----------------------------------------------------------------------------------
+  async readModuleDtcs(modules) {
+    const req = `19 02 ${FAULT_MASK_HEX}`;
+    return (await this.readModules(modules, [req])).map(({ replies, ...m }) => {
+      const r = Elm327.udsReply(replies[req] ?? 'NO DATA', 0x19, 0x02);
+      return r.bytes ? { ...m, answered: true, codes: decodeUdsDtcs(r.bytes) } : { ...m, ...r };
+    });
+  }
+
+  // -----------------------------------------------------------------------------------
+  // A short summary per module:
+  //   19 01 AF  how many fault codes it has now (one short reply, fast)
+  //   19 0A     every code it can report, each with its status byte. Counted, not listed
+  //             (a module can support hundreds): how many self-tests have not run since
+  //             its codes were last cleared, a per-module "readiness".
+  // listCodes: also return the full supported list (only sensible for one module).
+  // -----------------------------------------------------------------------------------
+  async readModuleSummary(modules, { listCodes = false } = {}) {
+    const countReq = `19 01 ${FAULT_MASK_HEX}`;
+    const supportedReq = '19 0A';
+    return (await this.readModules(modules, [countReq, supportedReq])).map(({ replies, ...m }) => {
+      const count = Elm327.udsReply(replies[countReq] ?? 'NO DATA', 0x19, 0x01);
+      if (!count.bytes && !count.answered) return { ...m, ...count };
+      const out = { ...m, answered: true, fault_codes: count.bytes ? decodeDtcCount(count.bytes) : null };
+      if (!count.bytes) out.count_note = count.note;
+      const sup = Elm327.udsReply(replies[supportedReq] ?? 'NO DATA', 0x19, 0x0a);
+      if (sup.bytes) {
+        Object.assign(out, summariseSupported(sup.bytes));
+        if (listCodes) out.supported_list = decodeUdsDtcs(sup.bytes, { faultsOnly: false });
+      } else {
+        out.supported_note = sup.note;
+      }
+      return out;
+    });
+  }
+
+  // -----------------------------------------------------------------------------------
+  // Classify a reply to a UDS request (service `sid`, sub-function `sub`):
+  //   { answered: true,  bytes: [...] }          positive reply (0x40 + sid, sub)
+  //   { answered: true,  note: 'refused: ...' }  negative reply 7F <sid> <reason>
+  //   { answered: false, note: '...' }           nobody answered / adapter error
+  // -----------------------------------------------------------------------------------
+  static udsReply(reply, sid, sub) {
     if (/NO DATA/i.test(reply)) return { answered: false, note: 'no answer (no module at this address on this car, or it is asleep)' };
-    if (/\?|ERROR|UNABLE|STOPPED|BUFFER FULL/i.test(reply)) return { answered: false, note: `adapter error: ${reply.replace(/\n/g, ' ')}` };
+    if (/BUFFER FULL/i.test(reply)) return { answered: true, note: 'reply too long for this adapter (BUFFER FULL)' };
+    if (/\?|ERROR|UNABLE|STOPPED/i.test(reply)) return { answered: false, note: `adapter error: ${reply.replace(/\n/g, ' ')}` };
     const msgs = Elm327.#messages(reply);
-    const ok = msgs.find((m) => m.bytes[0] === 0x59 && m.bytes[1] === 0x02);
-    if (ok) return { answered: true, codes: decodeUdsDtcs(ok.bytes) };
-    const neg = msgs.find((m) => m.bytes[0] === 0x7f && m.bytes[1] === 0x19);
+    const ok = msgs.find((m) => m.bytes[0] === sid + 0x40 && m.bytes[1] === sub);
+    if (ok) return { answered: true, bytes: ok.bytes };
+    const neg = msgs.find((m) => m.bytes[0] === 0x7f && m.bytes[1] === sid);
     if (neg) {
       const nrc = neg.bytes[2];
-      return { answered: true, codes: null, note: `refused: ${NEGATIVE_REPLIES[nrc] ?? `negative reply 0x${(nrc ?? 0).toString(16).toUpperCase()}`}` };
+      return { answered: true, note: `refused: ${NEGATIVE_REPLIES[nrc] ?? `negative reply 0x${(nrc ?? 0).toString(16).toUpperCase()}`}` };
     }
     return { answered: false, note: `unparsed reply: ${reply.replace(/\n/g, ' ')}` };
   }

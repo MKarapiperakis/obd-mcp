@@ -51,6 +51,13 @@ Diesels differ (no throttle vacuum, different trims); say when a rule doesn't ap
 - `no_answer` means no module at that address on this car (or it was asleep): not "no fault". The make-specific addresses come from community sources, so say so when a module the user expects is missing.
 - `clear_fault_codes` only clears the engine's OBD codes. It doesn't clear ABS, airbag or other module codes; for those, a garage or a dedicated tool for the make, after the repair.
 
+## Module overview (`read_module_summary`)
+
+- Per module: `fault_codes` (UDS 19 01), `supported_codes` (how many faults it can detect, 19 0A) and `self_tests_not_run_since_clear` / `percent_not_run`: the share of its self-tests that haven't run since its codes were last cleared. It's the per-module version of the readiness monitors.
+- Most tests not run (roughly above 50 %) = codes cleared recently or the module replaced, unless the car has only just been started after a clear. On a used car, an airbag or ABS module far higher than the others is a red flag: ask the seller what was repaired. Some modules (parking aid, climate, trailer) only test under specific conditions, so a moderate share is normal there.
+- `failed_since_clear` counts codes that failed at least once since the last clear, even if not stored now: intermittent faults.
+- With `module` (an address such as `713`), it lists every code that module supports with its status. Use it when the user asks what a module can detect, not by default.
+
 ## Readiness monitors
 
 `read_readiness` returns `mil_on`, `dtc_count` and the monitors with `complete: true/false`. Everything incomplete means codes were cleared or the battery was disconnected recently: harmless after a repair, a red flag on a used car you're buying. Most emissions inspections allow at most one incomplete monitor (2001+ cars).

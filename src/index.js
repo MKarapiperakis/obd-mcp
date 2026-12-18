@@ -248,29 +248,41 @@ server.registerTool('read_fault_codes', {
   return json({ count: codes.length, codes });
 }, 'read_fault_codes'));
 
-// UDS 19 02 on every module we know an address for: the standard OBD range (engine,
-// gearbox...) plus the make's modules (ABS, airbag, cluster...), see modules.js. The make
-// comes from set_vehicle, or else from the VIN. Read-only: 19 02 only reads.
-server.registerTool('read_module_codes', {
-  description: 'Read fault codes from every control module this server knows for the car\'s make (engine, gearbox, ABS, airbag, power steering, instrument cluster, body...), not only the engine. Shows faults behind the ABS, airbag and other warning lights. Codes look like C0035-1C (code + failure type). Read-only. Needs a CAN car (about 2008 on). Explain each code in plain language, say which module it comes from, and whether it is active now or only stored.',
-}, guard(async () => {
-  // The make: from the car the user described, otherwise from the VIN.
+// Which modules to ask: the make from set_vehicle, otherwise from the VIN; then the
+// standard OBD range plus that make's modules (modules.js). Shared by the module tools.
+async function moduleTargets() {
   let found = findMakeProfile(vehicle, null);
   if (!found.profile) {
     const vin = await elm.readVin().catch(() => null);
     found = findMakeProfile(null, vin);
   }
   const { profile, source } = found;
-  const results = await elm.readModuleDtcs(modulesFor(profile));
-
-  const address = (m) => `${m.tx}/${m.rx}`;
-  const answered = results.filter((m) => m.answered && m.codes);
-  return json({
-    at: new Date().toISOString(),
+  return {
+    modules: modulesFor(profile),
     make: profile ? { profile: profile.label, from: source } : null,
     note: profile
       ? 'Module addresses beyond the standard OBD range come from public community sources and are not verified on every model. "No answer" means no module was found at that address: it does NOT mean that system has no fault.'
       : 'Make unknown or not in the module table: only the standard OBD addresses (engine, usually the gearbox) were asked. Set the car with set_vehicle (VW group, Ford, Hyundai/Kia, Toyota/Lexus are supported) to also read ABS, airbag and other modules.',
+  };
+}
+
+const address = (m) => `${m.tx}/${m.rx}`;
+const noAnswer = (results) => results.filter((m) => !m.answered).map((m) => `${m.name} (${address(m)})`);
+const reason = (note) => (note ?? '').replace(/^refused: /, '');
+
+// UDS 19 02 on every module we know an address for: the standard OBD range (engine,
+// gearbox...) plus the make's modules (ABS, airbag, cluster...), see modules.js. The make
+// comes from set_vehicle, or else from the VIN. Read-only: 19 02 only reads.
+server.registerTool('read_module_codes', {
+  description: 'Read fault codes from every control module this server knows for the car\'s make (engine, gearbox, ABS, airbag, power steering, instrument cluster, body...), not only the engine. Shows faults behind the ABS, airbag and other warning lights. Codes look like C0035-1C (code + failure type). Read-only. Needs a CAN car (about 2008 on). Explain each code in plain language, say which module it comes from, and whether it is active now or only stored.',
+}, guard(async () => {
+  const { modules, make, note } = await moduleTargets();
+  const results = await elm.readModuleDtcs(modules);
+  const answered = results.filter((m) => m.answered && m.codes);
+  return json({
+    at: new Date().toISOString(),
+    make,
+    note,
     summary: {
       modules_asked: results.length,
       modules_answered: results.filter((m) => m.answered).length,
@@ -278,10 +290,52 @@ server.registerTool('read_module_codes', {
       codes_active_now: answered.reduce((n, m) => n + m.codes.filter((c) => c.active_now).length, 0),
     },
     modules: answered.map((m) => ({ module: m.name, address: address(m), codes: m.codes })),
-    refused: results.filter((m) => m.answered && !m.codes).map((m) => ({ module: m.name, address: address(m), reason: m.note.replace(/^refused: /, '') })),
-    no_answer: results.filter((m) => !m.answered).map((m) => `${m.name} (${address(m)})`),
+    refused: results.filter((m) => m.answered && !m.codes).map((m) => ({ module: m.name, address: address(m), reason: reason(m.note) })),
+    no_answer: noAnswer(results),
   });
 }, 'read_module_codes'));
+
+// UDS 19 01 (code count) and 19 0A (every supported code with its status) per module.
+// The status bytes of the supported codes give a per-module "readiness": the share of
+// self-tests that haven't run since the module's codes were last cleared.
+server.registerTool('read_module_summary', {
+  description: 'Quick overview of every control module this server knows for the car\'s make: how many fault codes each has, how many faults it can detect, and how many of its self-tests have not run since its codes were last cleared (a per-module readiness: a high percentage means its codes were cleared recently, e.g. before a sale). Read-only. Needs a CAN car (about 2008 on). Pass module (an address from a previous result, e.g. "713") to also list every code that one module supports.',
+  inputSchema: {
+    module: z.string().regex(/^[0-9A-Fa-f]{3}$/).optional().describe('Request address of one module, e.g. "713", to read only that module and list every code it supports'),
+  },
+}, guard(async ({ module }) => {
+  const targets = await moduleTargets();
+  let modules = targets.modules;
+  if (module) {
+    // Only addresses from the table: never a blind request to an unknown CAN ID.
+    modules = modules.filter((m) => m.tx === module.toUpperCase());
+    if (!modules.length) {
+      throw new Error(`Module ${module} is not in the module table for this car. Known: ${targets.modules.map((m) => m.tx).join(', ')}.`);
+    }
+  }
+  const results = await elm.readModuleSummary(modules, { listCodes: !!module });
+  const answered = results.filter((m) => m.answered);
+  return json({
+    at: new Date().toISOString(),
+    make: targets.make,
+    note: targets.note,
+    modules: answered.filter((m) => m.fault_codes != null || m.supported_codes != null).map((m) => ({
+      module: m.name,
+      address: address(m),
+      fault_codes: m.fault_codes,
+      supported_codes: m.supported_codes ?? null,
+      self_tests_not_run_since_clear: m.self_tests_not_run_since_clear ?? null,
+      percent_not_run: m.percent_not_run ?? null,
+      failed_since_clear: m.failed_since_clear ?? null,
+      ...(m.supported_note ? { supported_note: reason(m.supported_note) } : {}),
+      ...(m.count_note ? { count_note: reason(m.count_note) } : {}),
+      ...(m.supported_list ? { supported_list: m.supported_list.map((c) => ({ code: c.code, status: c.active_now ? 'failing now' : c.confirmed ? 'stored fault' : c.pending ? 'pending' : c.not_tested_since_clear ? 'not tested since clear' : 'tested OK' })) } : {}),
+    })),
+    refused: answered.filter((m) => m.fault_codes == null && m.supported_codes == null)
+      .map((m) => ({ module: m.name, address: address(m), reason: reason(m.count_note ?? m.supported_note) })),
+    no_answer: noAnswer(results),
+  });
+}, 'read_module_summary'));
 
 // Mode 01 PID 01: check-engine light, code count and readiness monitors (self-tests).
 // Answers "is the light on?", "will it pass an emissions inspection?" and, for a used

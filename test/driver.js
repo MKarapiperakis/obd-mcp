@@ -16,7 +16,7 @@ import { EventEmitter } from 'node:events';
 import { Elm327 } from '../src/elm327.js';
 import { Simulator } from '../src/simulator.js';
 import { checkRequest } from '../src/safety.js';
-import { findMakeProfile, modulesFor, decodeUdsDtcs } from '../src/modules.js';
+import { findMakeProfile, modulesFor, decodeUdsDtcs, summariseSupported } from '../src/modules.js';
 
 let failures = 0;
 function check(ok, message) {
@@ -254,15 +254,49 @@ console.log('Module fault codes');
 }
 {
   // A busy module (response pending) and an older, non-CAN car.
-  const { elm } = await connected({ replies: { '19 02 FF': '7F 19 78' } });
+  const { elm } = await connected({ replies: { '19 02 AF': '7F 19 78' } });
   const mods = await elm.readModuleDtcs([{ tx: '7E0', rx: '7E8', name: 'Engine' }]);
   check(/pending/.test(mods[0].note ?? ''), `response pending is reported, not mistaken for "no codes" (${mods[0].note})`);
-  check(mods[0].codes === null, 'no code list when the module refused');
+  check(!mods[0].codes, 'no code list when the module refused');
 }
 {
   const { elm } = await connected({ replies: { ATDPN: 'A3' } });
   const err = await elm.readModuleDtcs(modulesFor(null)).then(() => null, (e) => e);
   check(/CAN car/.test(err?.message ?? ''), `non-CAN car: clear error (${err?.message})`);
+}
+
+// ---- Fault-status mask and module summary (UDS 19 01 / 19 0A) ---------------------------
+console.log('Module summary');
+{
+  // A module that ignores the mask and also returns a code that was only "not tested
+  // yet" (status 50): that code is not a fault and must not be listed.
+  check(same(decodeUdsDtcs([0x59, 0x02, 0xff, 0x40, 0x35, 0x1c, 0xaf, 0x40, 0xa1, 0x00, 0x50]).map((c) => c.code), ['C0035-1C']),
+    'a "not tested yet" code (status 50) is not reported as a fault');
+  check(same(summariseSupported([0x59, 0x0a, 0xff, 1, 1, 0, 0x50, 1, 2, 0, 0x00, 1, 3, 0, 0x28, 1, 4, 0, 0x50]),
+    { supported_codes: 4, self_tests_not_run_since_clear: 2, percent_not_run: 50, failed_since_clear: 1 }),
+    'supported-code summary counts tests not run and failed since clear');
+
+  const { elm, adapter } = await connected();
+  const vw = modulesFor(findMakeProfile({ make: 'VW' }, null).profile);
+  const sent = [];
+  const write = adapter.write.bind(adapter);
+  adapter.write = (x) => { sent.push(x.trim()); write(x); };
+  const sum = await elm.readModuleSummary(vw);
+  const by = Object.fromEntries(sum.map((m) => [m.tx, m]));
+  check(by['713']?.fault_codes === 2 && by['713'].supported_codes === 40 && by['713'].percent_not_run === 5,
+    `ABS: 2 codes, 40 supported, 5 % not run (${JSON.stringify(by['713'])})`);
+  check(by['715']?.fault_codes === 1 && by['715'].percent_not_run === 67, `airbag: recently cleared, 67 % not run (${by['715']?.percent_not_run})`);
+  check(by['7E1']?.fault_codes === 0 && by['7E1'].percent_not_run === 0, 'gearbox: no codes, every test run');
+  check(by['7E2']?.answered && by['7E2'].fault_codes === null && /not supported/.test(by['7E2'].count_note ?? ''), 'module without UDS: refused');
+  check(by['712']?.answered === false, 'unused address: no answer');
+  // 14 addresses asked for the count; only the 6 that answered (7E0, 7E1, 7E2, 713, 714,
+  // 715) are asked for the longer supported list.
+  const n = (r) => sent.filter((c) => c === r).length;
+  check(n('19 01 AF') === 14 && n('19 0A') === 6, `19 0A only sent to modules that answered (${n('19 01 AF')} / ${n('19 0A')})`);
+  const codes = await elm.readModuleDtcs(vw);
+  check(codes.every((m) => !m.codes || m.codes.every((c) => c.status_byte !== '50')), 'fault lists contain no "not tested" codes');
+  const one = await elm.readModuleSummary(vw.filter((m) => m.tx === '715'), { listCodes: true });
+  check(one[0]?.supported_list?.length === 30 && one[0].supported_list[0].code === 'B0001-13', 'listing one module returns all its supported codes');
 }
 
 // ---- Read-only guard: nothing that could change the car may reach the adapter ----------

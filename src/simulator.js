@@ -100,21 +100,39 @@ export class Simulator {
     // Which module the adapter is talking to (ATSH). 7DF = the OBD broadcast, the default.
     this.header = '7DF';
 
-    // The other control modules of this (VW group) car and their fault codes, for UDS
-    // 19 02 (see modules.js). Each code: 3 code bytes + a status byte.
+    // The other control modules of this (VW group) car, for UDS 19 01 / 19 02 / 19 0A
+    // (see modules.js). Each module: its fault codes (3 code bytes + a status byte), how
+    // many codes it supports in total, and how many of its self-tests haven't run since
+    // its codes were last cleared (status 0x50: "not completed" since clear and this cycle).
     //   ABS:     C0035-1C (front left wheel speed sensor, voltage out of range), active now
-    //            and confirmed, ABS light on (status AF); and U0100-00, stored, not active (28)
-    //   Airbag:  B0001-13 (driver frontal stage 1 circuit open), stored, not active (28)
-    //   7E1 (gearbox): answers, no codes.  7E2: doesn't speak UDS (refuses, 7F 19 11).
-    //   Every other address: no module (NO DATA).
-    // The engine (7E0) reports this.dtcs, the same codes as mode 03.
+    //            and confirmed, ABS light on (status AF); U0100-00, stored, not active (28).
+    //            40 codes supported, 2 tests not run: cleared long ago.
+    //   Airbag:  B0001-13 (driver frontal stage 1 circuit open), stored, not active (28).
+    //            30 supported, 20 not run: its codes were cleared recently (a red flag).
+    //   7E1 (gearbox) and 714 (cluster): no codes, every test run.
+    //   7E2: doesn't speak UDS (refuses, 7F 19 11). Every other address: NO DATA.
+    // The engine (7E0) reports this.dtcs, the same codes as mode 03 (see #udsCodes).
     this.modules = modules ?? {
-      '713': [[0x40, 0x35, 0x1c, 0xaf], [0xc1, 0x00, 0x00, 0x28]],
-      '715': [[0x80, 0x01, 0x13, 0x28]],
-      '714': [],
-      '7E1': [],
+      '713': { letter: 0x40, faults: [[0x40, 0x35, 0x1c, 0xaf], [0xc1, 0x00, 0x00, 0x28]], supported: 40, notRun: 2 },
+      '715': { letter: 0x80, faults: [[0x80, 0x01, 0x13, 0x28]], supported: 30, notRun: 20 },
+      '714': { letter: 0x80, faults: [], supported: 15, notRun: 0 },
+      '7E1': { letter: 0x07, faults: [], supported: 25, notRun: 0 },
       '7E2': 'not_uds',
     };
+  }
+
+  // Every code the module at `header` supports, each [3 code bytes, status], or undefined
+  // (no module) / 'not_uds'. The faults come first; the rest are made-up codes that passed
+  // their test (status 00) or haven't been tested since the last clear (status 50).
+  #udsCodes(header) {
+    const mod = header === '7E0' || header === '7DF'
+      ? { letter: 0x01, faults: this.dtcs.map(([a, b]) => [a, b, 0x00, 0xaf]), supported: 60,
+        notRun: this.monitorsReset ? 60 - this.dtcs.length : 3 } // codes cleared: nothing tested yet
+      : this.modules[header];
+    if (mod === undefined || mod === 'not_uds') return mod;
+    const others = Array.from({ length: Math.max(0, mod.supported - mod.faults.length) },
+      (_, i) => [mod.letter, 0xa0 + i, 0x00, i < mod.notRun ? 0x50 : 0x00]);
+    return [...mod.faults, ...others];
   }
 
   // -----------------------------------------------------------------------------------
@@ -167,16 +185,23 @@ export class Simulator {
       return 'OK';                                                        // every other setting: just accept it
     }
 
-    // ---- UDS 19 02: fault codes of the module addressed with ATSH ----------------------
-    // Reply: 59 02, the status availability mask (FF), then 4 bytes per code. Two codes
-    // (11 bytes) don't fit in one CAN frame, so canReply splits them like a real module.
-    if (cmd.startsWith('1902')) {
-      const codes = this.header === '7E0' || this.header === '7DF'
-        ? this.dtcs.map(([a, b]) => [a, b, 0x00, 0xaf])
-        : this.modules[this.header];
+    // ---- UDS 19: fault code information of the module addressed with ATSH -------------
+    //   19 01 <mask>  how many codes have a status matching the mask: 59 01 FF 01 <count>
+    //   19 02 <mask>  those codes: 59 02 FF, then 4 bytes per code
+    //   19 0A         every supported code with its status: 59 0A FF, then 4 bytes per code
+    // A code matches the mask when (status AND mask) is not 0, as on a real module. Long
+    // replies don't fit in one CAN frame, so canReply splits them like a real module.
+    if (cmd.startsWith('19')) {
+      const codes = this.#udsCodes(this.header);
       if (codes === undefined) return 'NO DATA';
       if (codes === 'not_uds') return '7F 19 11';
-      return canReply([0x59, 0x02, 0xff, ...codes.flat()]);
+      const sub = cmd.slice(2, 4);
+      const mask = parseInt(cmd.slice(4, 6) || '00', 16);
+      const matching = codes.filter((c) => c[3] & mask);
+      if (sub === '01') return canReply([0x59, 0x01, 0xff, 0x01, matching.length >> 8, matching.length & 0xff]);
+      if (sub === '02') return canReply([0x59, 0x02, 0xff, ...matching.flat()]);
+      if (sub === '0A') return canReply([0x59, 0x0a, 0xff, ...codes.flat()]);
+      return '7F 19 12'; // sub-function not supported
     }
 
     // The OBD requests below go to the engine (7DF broadcast or 7E0). Another module

@@ -112,6 +112,22 @@ ${RULES}`,
 ${RULES}`,
   },
   {
+    name: 'module_summary',
+    title: 'Module overview: codes and self-tests per module',
+    description: 'One line per control module: how many fault codes it has, how many faults it can detect, and how many of its self-tests have not run since its codes were last cleared (spots recently cleared modules).',
+    args: { target, vehicle },
+    text: (a) => `Give me an overview of all the control modules of my car.
+
+1. ${CONNECT(a)} The car's make decides which modules can be read, so if it isn't known, ask for it (once, still optional: without it only the engine and gearbox are read).
+2. Tell me in one sentence that this only reads data and changes nothing in the car. Then call read_module_summary.
+3. Show one table, one row per module that answered: Module, Fault codes, Faults it can detect (supported_codes), Self-tests not run since last clear (count and %), and a short Comment. Modules with fault codes first.
+4. Interpret the self-test column: a module with most of its tests not run (roughly above 50 %) had its codes cleared recently or was replaced, unless the car has only been driven a few minutes since; some modules (e.g. parking aid, climate) only test under specific conditions, so a moderate share is normal there. If one module is much higher than the others, point it out.
+5. Below the table, list in one line the modules that refused and the ones that didn't answer ("no answer" is not "no fault"; the make-specific addresses are from community sources).
+6. If any module has fault codes, offer to read them in detail (read_module_codes). If I want every code one module can detect, call read_module_summary with that module's address.
+
+${RULES}`,
+  },
+  {
     name: 'battery_check',
     title: 'Battery and charging check',
     description: 'Check battery voltage with the engine off and running, to tell a weak battery from a charging fault.',

@@ -85,13 +85,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- 1. The server lists all its tools ----------------------------------------------
 const { tools } = await client.listTools();
 console.log('tools:', tools.map((t) => t.name).join(', '));
-check(tools.length === 17, `expected 17 tools, got ${tools.length}`);
+check(tools.length === 18, `expected 18 tools, got ${tools.length}`);
 
 // ...and its ready-made workflows (prompts.js). Fetch one to check it builds a message
 // that includes the argument we pass.
 const { prompts } = await client.listPrompts();
 console.log('prompts:', prompts.map((p) => p.name).join(', '));
-check(prompts.length === 13, `expected 13 prompts, got ${prompts.length}`);
+check(prompts.length === 14, `expected 14 prompts, got ${prompts.length}`);
 const prompt = await client.getPrompt({ name: 'check_engine', arguments: { details: 'rough idle when cold' } });
 const promptText = prompt.messages[0]?.content?.text ?? '';
 check(promptText.includes('rough idle when cold') && promptText.includes('read_fault_codes'),
@@ -153,6 +153,14 @@ check(/Volkswagen/.test(mods?.make?.profile ?? '') && abs?.codes?.[0]?.code === 
   'read_module_codes should read ABS and airbag codes with their state');
 check(mods?.refused?.some((m) => m.address === '7E2/7EA') && mods?.no_answer?.some((m) => m.includes('712/77C')),
   'modules that refuse or do not answer are listed separately');
+const summary = await call('read_module_summary');
+const sumAirbag = summary?.modules?.find((m) => m.address === '715/77F');
+check(sumAirbag?.fault_codes === 1 && sumAirbag?.percent_not_run === 67 && !sumAirbag.supported_list,
+  'read_module_summary gives counts and the share of tests not run, without the full lists');
+const oneModule = await call('read_module_summary', { module: '715' });
+check(oneModule?.modules?.length === 1 && oneModule.modules[0].supported_list?.length === 30
+  && oneModule.modules[0].supported_list[0].status === 'stored fault', 'with module, it lists every code that module supports');
+await call('read_module_summary', { module: '7A3' }, { expectError: true });
 const afterModules = await call('read_live_data', { sensors: ['rpm'] });
 check(afterModules?.data?.rpm?.value > 0, 'OBD reads go to the engine again after reading modules');
 

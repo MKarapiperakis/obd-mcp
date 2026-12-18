@@ -115,35 +115,85 @@ export function modulesFor(profile) {
 }
 
 // -------------------------------------------------------------------------------------
-// Decode a positive reply to 19 02:
+// The status byte of a UDS fault code (ISO 14229). Each bit is one fact about it:
+//   0x01  test failed                         the fault is present right now
+//   0x02  test failed this operation cycle
+//   0x04  pending                             failed in this or the last drive cycle
+//   0x08  confirmed                           stored: failed often enough to be confirmed
+//   0x10  test not completed since clear      the self-test hasn't run since codes were cleared
+//   0x20  test failed since clear
+//   0x40  test not completed this cycle
+//   0x80  warning indicator requested         the module has a warning light on for it
+//
+// A module answers 19 01 / 19 02 with every code whose status shares a bit with the
+// mask we send. 0x10 and 0x40 only say "not tested yet", so a mask of FF would also list
+// codes that are not faults at all. FAULT_MASK keeps only the fault bits: AF =
+// 0x01 + 0x02 + 0x04 + 0x08 + 0x20 + 0x80.
+// -------------------------------------------------------------------------------------
+export const FAULT_MASK = 0xaf;
+export const FAULT_MASK_HEX = 'AF';
+
+const hex = (n) => n.toString(16).toUpperCase().padStart(2, '0');
+
+// -------------------------------------------------------------------------------------
+// Decode a positive reply to 19 02 (or 19 0A, same layout):
 //   59 02 <availability mask> then 4 bytes per code: <3 code bytes> <status byte>
 // The 3 code bytes: the first two are the code as in OBD (C0035), the third is the
 // "failure type" (FTB), e.g. 1C = circuit voltage out of range. Shown as "C0035-1C".
-//
-// The status byte (ISO 14229) says what state the fault is in. The bits used here:
-//   0x01  test failed            the fault is present right now
-//   0x04  pending                failed in this or the last drive cycle, not confirmed yet
-//   0x08  confirmed              stored: failed often enough to be confirmed
-//   0x80  warning indicator      the module has a warning light on for it
+// faultsOnly (default): skip codes without a fault bit, in case a module ignores the
+// mask; 19 0A lists every supported code, so it passes false.
 // -------------------------------------------------------------------------------------
-export function decodeUdsDtcs(bytes) {
+export function decodeUdsDtcs(bytes, { faultsOnly = true } = {}) {
   const codes = [];
   for (let i = 3; i + 3 < bytes.length; i += 4) {
     const [h, m, l, st] = bytes.slice(i, i + 4);
     if (h === 0 && m === 0 && l === 0) continue;          // padding
+    if (faultsOnly && !(st & FAULT_MASK)) continue;       // "not tested yet" only: no fault
     const base = decodeDtcBytes([h, m])[0];
     if (!base) continue;
-    const hex = (n) => n.toString(16).toUpperCase().padStart(2, '0');
     codes.push({
       code: `${base}-${hex(l)}`,
       active_now: !!(st & 0x01),
       pending: !!(st & 0x04),
       confirmed: !!(st & 0x08),
       warning_light: !!(st & 0x80),
+      not_tested_since_clear: !!(st & 0x10),
       status_byte: hex(st),
     });
   }
   return codes;
+}
+
+// Reply to 19 01: 59 01 <availability mask> <format> <count high> <count low>.
+export function decodeDtcCount(bytes) {
+  return bytes.length >= 6 ? bytes[4] * 256 + bytes[5] : null;
+}
+
+// -------------------------------------------------------------------------------------
+// Summarise a reply to 19 0A (every code the module can report, with its status):
+//   supported_codes                  how many faults the module can detect
+//   self_tests_not_run_since_clear   codes whose test hasn't run since the module's codes
+//                                    were last cleared (status bit 0x10)
+//   percent_not_run                  the same as a percentage: a per-module "readiness".
+//                                    High = codes cleared recently, or a module that only
+//                                    tests under rare conditions
+//   failed_since_clear               codes that failed at least once since then (0x20)
+// -------------------------------------------------------------------------------------
+export function summariseSupported(bytes) {
+  let supported = 0, notRun = 0, failedSinceClear = 0;
+  for (let i = 3; i + 3 < bytes.length; i += 4) {
+    const [h, m, l, st] = bytes.slice(i, i + 4);
+    if (h === 0 && m === 0 && l === 0) continue;
+    supported++;
+    if (st & 0x10) notRun++;
+    if (st & 0x20) failedSinceClear++;
+  }
+  return {
+    supported_codes: supported,
+    self_tests_not_run_since_clear: notRun,
+    percent_not_run: supported ? Math.round((notRun * 100) / supported) : null,
+    failed_since_clear: failedSinceClear,
+  };
 }
 
 // The usual negative replies (7F 19 <code>), in words.
