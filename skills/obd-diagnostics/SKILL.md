@@ -41,6 +41,16 @@ Diesels differ (no throttle vacuum, different trims); say when a rule doesn't ap
 - Common families: P0100–P0199 air/fuel metering (P0171/P0174 lean, P0172/P0175 rich), P0300–P0309 misfire (last digit = cylinder, 0 = random), P0400s emissions (P0420 catalyst efficiency), P0500s speed/idle, P0700s transmission.
 - A code says which test failed, not which part is broken. Example: P0171 is often a vacuum leak, a dirty MAF or a weak fuel pump, rarely the O2 sensor itself.
 
+## Fault codes from other modules (`read_module_codes`)
+
+- Reads UDS fault codes (service 19 02) from the engine, gearbox and, for known makes (VW group, Ford, Hyundai/Kia, Toyota/Lexus), ABS, airbag, power steering, instrument cluster and body modules. The make comes from `set_vehicle`, else from the VIN. CAN cars only (about 2008 on).
+- Codes look like `C0035-1C`: the usual code, then the **failure type** (FTB) after the dash. Common ones: `01` general electrical failure, `11` short to ground, `12` short to battery, `13` open circuit, `1C` voltage out of range, `29` signal invalid, `31` no signal, `62` signal compare failure, `64` signal plausibility failure, `87` missing message, `96` component internal failure. `00` = no detail.
+- States: `active_now` = the fault is present right now; `confirmed` without `active_now` = stored, may be old (e.g. from a flat battery or a past repair); `pending` = seen recently, not confirmed; `warning_light` = the module has its warning light on for it.
+- U-codes (lost communication) stored in several modules at once often come from a past low battery or a module that was disconnected: mention it, don't overstate it.
+- Airbag, ABS/brake and power steering faults are safety-related: say whether the car is safe to drive or should be checked first. A stored airbag crash or deployment code on a used car points to a past accident.
+- `no_answer` means no module at that address on this car (or it was asleep): not "no fault". The make-specific addresses come from community sources, so say so when a module the user expects is missing.
+- `clear_fault_codes` only clears the engine's OBD codes. It doesn't clear ABS, airbag or other module codes; for those, a garage or a dedicated tool for the make, after the repair.
+
 ## Readiness monitors
 
 `read_readiness` returns `mil_on`, `dtc_count` and the monitors with `complete: true/false`. Everything incomplete means codes were cleared or the battery was disconnected recently: harmless after a repair, a red flag on a used car you're buying. Most emissions inspections allow at most one incomplete monitor (2001+ cars).

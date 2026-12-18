@@ -16,6 +16,7 @@ import { EventEmitter } from 'node:events';
 import { Elm327 } from '../src/elm327.js';
 import { Simulator } from '../src/simulator.js';
 import { checkRequest } from '../src/safety.js';
+import { findMakeProfile, modulesFor, decodeUdsDtcs } from '../src/modules.js';
 
 let failures = 0;
 function check(ok, message) {
@@ -218,6 +219,52 @@ console.log('Mileage counters');
 }
 
 // ---- Two connect calls at the same time (auto-connect at startup + Claude's connect) -----
+// ---- Fault codes from other modules (UDS 19 02) --------------------------------------
+console.log('Module fault codes');
+{
+  // Make detection: from what the user said, else from the VIN's first 3 characters.
+  check(findMakeProfile({ make: 'Skoda' }, null).profile?.id === 'vw_group', 'make "Skoda" -> VW group');
+  check(findMakeProfile({ description: '2017 Ford Focus 1.0 EcoBoost' }, null).profile?.id === 'ford', 'description with Ford -> Ford');
+  check(findMakeProfile(null, 'KNAB2512AFT123456').profile?.id === 'hyundai_kia', 'VIN KNA... -> Hyundai/Kia');
+  check(findMakeProfile({ make: 'Peugeot' }, 'VF3XXXXXXXXXXXXXX').profile === null, 'unknown make -> no profile');
+  check(modulesFor(null).length === 8 && modulesFor(null)[0].tx === '7E0', 'without a make: only the 8 OBD addresses');
+  check(same(decodeUdsDtcs([0x59, 0x02, 0xff, 0x40, 0x35, 0x1c, 0xaf, 0, 0, 0, 0]).map((c) => c.code), ['C0035-1C']),
+    'UDS code bytes 40 35 1C -> C0035-1C, padding skipped');
+}
+{
+  const { elm, adapter } = await connected();
+  const vw = findMakeProfile({ make: 'VW' }, null).profile;
+  // A drive-log reading started at the same time must wait, not go to the airbag module.
+  const [mods, rpm] = await Promise.all([elm.readModuleDtcs(modulesFor(vw)), elm.readPid('rpm')]);
+  const abs = mods.find((m) => m.tx === '713');
+  check(same(abs?.codes?.map((c) => c.code), ['C0035-1C', 'U0100-00']), `ABS: two codes from a multi-frame reply (${JSON.stringify(abs?.codes?.map((c) => c.code))})`);
+  check(abs.codes[0].active_now && abs.codes[0].warning_light && !abs.codes[1].active_now && abs.codes[1].confirmed,
+    'status byte: active + warning light vs stored only');
+  check(mods.find((m) => m.tx === '7E0')?.codes?.[0]?.code === 'P0171-00', 'engine module reports P0171');
+  check(/not support/.test(mods.find((m) => m.tx === '7E2')?.note ?? ''), 'a module that refuses (7F 19 11) is reported as refused');
+  check(mods.find((m) => m.tx === '712')?.answered === false, 'an unused address is "no answer"');
+  check(typeof rpm.value === 'number', `a read during the module scan waits and still reaches the engine (${JSON.stringify(rpm)})`);
+  check(adapter.sim.header === '7DF', `the header is restored afterwards (${adapter.sim.header})`);
+}
+{
+  // A clone without flow-control commands: still reads the modules with a short reply.
+  const { elm } = await connected({ replies: { 'ATFCSM 1': '?', 'ATFCSH 715': '?' } });
+  const mods = await elm.readModuleDtcs(modulesFor(findMakeProfile({ make: 'VW' }, null).profile));
+  check(mods.find((m) => m.tx === '715')?.codes?.[0]?.code === 'B0001-13', 'a clone that rejects ATFCSM still gives single-frame codes');
+}
+{
+  // A busy module (response pending) and an older, non-CAN car.
+  const { elm } = await connected({ replies: { '19 02 FF': '7F 19 78' } });
+  const mods = await elm.readModuleDtcs([{ tx: '7E0', rx: '7E8', name: 'Engine' }]);
+  check(/pending/.test(mods[0].note ?? ''), `response pending is reported, not mistaken for "no codes" (${mods[0].note})`);
+  check(mods[0].codes === null, 'no code list when the module refused');
+}
+{
+  const { elm } = await connected({ replies: { ATDPN: 'A3' } });
+  const err = await elm.readModuleDtcs(modulesFor(null)).then(() => null, (e) => e);
+  check(/CAN car/.test(err?.message ?? ''), `non-CAN car: clear error (${err?.message})`);
+}
+
 // ---- Read-only guard: nothing that could change the car may reach the adapter ----------
 console.log('Read-only guard');
 {

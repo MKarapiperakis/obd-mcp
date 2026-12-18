@@ -24,6 +24,7 @@ import { EventEmitter } from 'node:events';
 import { openTransport } from './transports.js';
 import { PIDS, PID_BY_NAME, decodeDtcBytes, decodeMonitorStatus } from './pids.js';
 import { checkRequest } from './safety.js';
+import { decodeUdsDtcs, NEGATIVE_REPLIES } from './modules.js';
 
 // After a command times out, how long the next command waits for the adapter's late ">"
 // before going ahead anyway. See #drainLateReply().
@@ -230,44 +231,63 @@ export class Elm327 extends EventEmitter {
     const verdict = checkRequest(cmd, { allowClear });
     if (!verdict.ok) return Promise.reject(new Error(`Blocked by the read-only guard: ${verdict.reason}`));
     if (!this.transport) return Promise.reject(new Error('Not connected. Call connect first.'));
+    return this.#enqueue(() => this.#transmit(cmd, timeoutMs, { allowClear }));
+  }
 
-    // `run` actually sends the command. It isn't called here, only when its turn comes.
-    const run = async () => {
-      // If the previous command timed out, first get rid of its late reply.
-      if (this.lateReply) await this.lateReply;
-      // The connection may have dropped while this command was waiting its turn.
-      if (!this.transport) throw new Error('Not connected. Call connect first.');
+  // -----------------------------------------------------------------------------------
+  // Run several commands as one block that nothing else can interrupt. `fn` receives a
+  // `tx(cmd, timeoutMs)` function that sends without queueing (it already holds the
+  // queue). Used when commands only make sense together: talking to another module
+  // means changing the adapter's header first and restoring it after, and a drive-log
+  // reading slipped in between would otherwise go to the wrong module.
+  // -----------------------------------------------------------------------------------
+  exclusive(fn) {
+    if (!this.transport) return Promise.reject(new Error('Not connected. Call connect first.'));
+    return this.#enqueue(() => fn((cmd, timeoutMs = 3000) => this.#transmit(cmd, timeoutMs)));
+  }
 
-      return new Promise((resolve, reject) => {
-        this.buffer = ''; // throw away any leftover text from before
-
-        // Fail if no ">" arrives in time (ignition off, wrong baud rate, adapter asleep...).
-        const timer = setTimeout(() => {
-          this.pending = null;
-          this.#drainLateReply(); // the adapter may still answer later: see above
-          reject(new Error(`Timeout waiting for reply to ${cmd}`));
-        }, timeoutMs);
-
-        // Tell #onData who to wake up when the reply is complete.
-        this.pending = { resolve, reject, timer };
-        this.transport.write(cmd + '\r'); // rule 1: commands end with a carriage return
-      }).then((raw) =>
-        // Clean up the raw reply, e.g. "SEARCHING...\r41 00 BE 3F B8 13\r\r":
-        raw
-          .split(/[\r\n]+/)                  // into lines: ["SEARCHING...", "41 00 BE 3F B8 13", ""]
-          .map((l) => l.trim())              // strip spaces at either end
-          .filter((l) => l && l !== cmd && !/^SEARCHING/i.test(l)) // drop empty lines, an echo of our command, and SEARCHING...
-          .join('\n'),                       // -> "41 00 BE 3F B8 13"
-      );
-    };
-
-    // Chain after the previous command. Passing `run` twice means "run whether the previous
-    // command succeeded or failed": one failed command mustn't block all the ones after it.
+  // Chain a job after the previous one. Passing `run` twice means "run whether the
+  // previous job succeeded or failed": one failed command mustn't block all the ones after it.
+  #enqueue(run) {
     const p = this.queue.then(run, run);
-    // The next command waits for this one. .catch(() => {}) stops this command's error from
+    // The next job waits for this one. .catch(() => {}) stops this job's error from
     // being passed down the chain (the caller still gets it through `p`).
     this.queue = p.catch(() => {});
     return p;
+  }
+
+  // Actually send one command and wait for its reply. Only called when its turn has
+  // come (from the queue). Checks the read-only guard again, so commands sent inside an
+  // exclusive() block are checked too.
+  async #transmit(cmd, timeoutMs, { allowClear = false } = {}) {
+    const verdict = checkRequest(cmd, { allowClear });
+    if (!verdict.ok) throw new Error(`Blocked by the read-only guard: ${verdict.reason}`);
+    // If the previous command timed out, first get rid of its late reply.
+    if (this.lateReply) await this.lateReply;
+    // The connection may have dropped while this command was waiting its turn.
+    if (!this.transport) throw new Error('Not connected. Call connect first.');
+
+    const raw = await new Promise((resolve, reject) => {
+      this.buffer = ''; // throw away any leftover text from before
+
+      // Fail if no ">" arrives in time (ignition off, wrong baud rate, adapter asleep...).
+      const timer = setTimeout(() => {
+        this.pending = null;
+        this.#drainLateReply(); // the adapter may still answer later: see above
+        reject(new Error(`Timeout waiting for reply to ${cmd}`));
+      }, timeoutMs);
+
+      // Tell #onData who to wake up when the reply is complete.
+      this.pending = { resolve, reject, timer };
+      this.transport.write(cmd + '\r'); // rule 1: commands end with a carriage return
+    });
+
+    // Clean up the raw reply, e.g. "SEARCHING...\r41 00 BE 3F B8 13\r\r":
+    return raw
+      .split(/[\r\n]+/)                  // into lines: ["SEARCHING...", "41 00 BE 3F B8 13", ""]
+      .map((l) => l.trim())              // strip spaces at either end
+      .filter((l) => l && l !== cmd && !/^SEARCHING/i.test(l)) // drop empty lines, an echo of our command, and SEARCHING...
+      .join('\n');                       // -> "41 00 BE 3F B8 13"
   }
 
   // -----------------------------------------------------------------------------------
@@ -414,6 +434,74 @@ export class Elm327 extends EventEmitter {
     // A line that STARTS with 44. (Just "contains 44" would also accept an unrelated
     // reply such as "41 0C 0C 44".)
     return reply.split('\n').some((l) => Elm327.#bytes(l)[0] === 0x44);
+  }
+
+  // -----------------------------------------------------------------------------------
+  // Read the fault codes of several control modules (UDS 19 02 FF: "all codes, any
+  // status"). `modules` is a list of { tx, rx, name } (see modules.js). Returns one entry
+  // per module:
+  //   { ..., answered: true,  codes: [{ code: 'C0035-1C', active_now, confirmed, ... }] }
+  //   { ..., answered: false, note: 'no answer ...' }
+  //
+  // Only on CAN cars with 11-bit IDs (protocols 6 and 8), which is almost every car from
+  // about 2008 on. For each module:
+  //   ATSH <tx>      send to this module
+  //   ATCRA <rx>     only listen to its replies
+  //   ATFCSH <tx>    send the "go on" frames of long replies to it too (ISO-TP flow
+  //                  control; ELM327 would otherwise use "reply ID - 8", which is only
+  //                  right for the OBD range)
+  // Everything runs as one exclusive block and the default settings are restored at the
+  // end, even after an error, so the next OBD request goes to the engine as usual.
+  // -----------------------------------------------------------------------------------
+  async readModuleDtcs(modules) {
+    const protocol = String(this.info.protocol ?? '');
+    if (!/^A?[68]$/i.test(protocol)) {
+      throw new Error(`Reading other modules needs a CAN car with 11-bit addresses (protocol 6 or 8); this car uses protocol ${protocol || 'unknown'}.`);
+    }
+    return this.exclusive(async (tx) => {
+      const results = [];
+      try {
+        for (const m of modules) {
+          await tx(`ATSH ${m.tx}`);
+          await tx(`ATCRA ${m.rx}`);
+          // Flow control: header = this module, data "30 00 00" = send everything, no
+          // pause, mode 1 = use our header and data (the adapter wants the header first).
+          // Some clones answer "?": then only short replies (one code) come through,
+          // which is still useful.
+          await tx(`ATFCSH ${m.tx}`);
+          await tx('ATFCSD 30 00 00');
+          await tx('ATFCSM 1');
+          let reply;
+          try {
+            reply = await tx('19 02 FF', 5000);
+          } catch (e) {
+            results.push({ ...m, answered: false, note: `no answer (${e.message})` });
+            continue;
+          }
+          results.push({ ...m, ...Elm327.#parseModuleDtcs(reply) });
+        }
+      } finally {
+        // Back to the defaults: broadcast header 7DF, automatic reply filter, automatic
+        // flow control. Each one on its own, so one failure doesn't skip the others.
+        for (const c of ['ATFCSM 0', 'ATCRA', 'ATSH 7DF']) await tx(c).catch(() => {});
+      }
+      return results;
+    });
+  }
+
+  // Turn the reply to 19 02 FF into { answered, codes } or { answered, note }.
+  static #parseModuleDtcs(reply) {
+    if (/NO DATA/i.test(reply)) return { answered: false, note: 'no answer (no module at this address on this car, or it is asleep)' };
+    if (/\?|ERROR|UNABLE|STOPPED|BUFFER FULL/i.test(reply)) return { answered: false, note: `adapter error: ${reply.replace(/\n/g, ' ')}` };
+    const msgs = Elm327.#messages(reply);
+    const ok = msgs.find((m) => m.bytes[0] === 0x59 && m.bytes[1] === 0x02);
+    if (ok) return { answered: true, codes: decodeUdsDtcs(ok.bytes) };
+    const neg = msgs.find((m) => m.bytes[0] === 0x7f && m.bytes[1] === 0x19);
+    if (neg) {
+      const nrc = neg.bytes[2];
+      return { answered: true, codes: null, note: `refused: ${NEGATIVE_REPLIES[nrc] ?? `negative reply 0x${(nrc ?? 0).toString(16).toUpperCase()}`}` };
+    }
+    return { answered: false, note: `unparsed reply: ${reply.replace(/\n/g, ' ')}` };
   }
 
   // -----------------------------------------------------------------------------------

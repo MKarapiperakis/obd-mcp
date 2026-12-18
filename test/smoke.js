@@ -85,13 +85,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- 1. The server lists all its tools ----------------------------------------------
 const { tools } = await client.listTools();
 console.log('tools:', tools.map((t) => t.name).join(', '));
-check(tools.length === 16, `expected 16 tools, got ${tools.length}`);
+check(tools.length === 17, `expected 17 tools, got ${tools.length}`);
 
 // ...and its ready-made workflows (prompts.js). Fetch one to check it builds a message
 // that includes the argument we pass.
 const { prompts } = await client.listPrompts();
 console.log('prompts:', prompts.map((p) => p.name).join(', '));
-check(prompts.length === 12, `expected 12 prompts, got ${prompts.length}`);
+check(prompts.length === 13, `expected 13 prompts, got ${prompts.length}`);
 const prompt = await client.getPrompt({ name: 'check_engine', arguments: { details: 'rough idle when cold' } });
 const promptText = prompt.messages[0]?.content?.text ?? '';
 check(promptText.includes('rough idle when cold') && promptText.includes('read_fault_codes'),
@@ -142,6 +142,19 @@ check(all?.readings?.rpm?.value > 0 && all?.readings?.coolant_temp?.unit === '°
   && all?.not_supported?.includes('oil_temp') && !('oil_temp' in (all?.readings ?? {}))
   && Object.values(all?.readings ?? {}).every((r) => r.value !== null),
   'read_all_sensors should split reported sensors from unsupported ones');
+
+// read_module_codes: the simulator is a VW (set_vehicle above): ABS and airbag codes,
+// with the state of each, and the engine still answers normal OBD requests afterwards.
+const mods = await call('read_module_codes');
+const abs = mods?.modules?.find((m) => m.address === '713/77D');
+const airbag = mods?.modules?.find((m) => m.address === '715/77F');
+check(/Volkswagen/.test(mods?.make?.profile ?? '') && abs?.codes?.[0]?.code === 'C0035-1C' && abs.codes[0].active_now
+  && abs.codes[0].warning_light && airbag?.codes?.[0]?.code === 'B0001-13' && !airbag.codes[0].active_now,
+  'read_module_codes should read ABS and airbag codes with their state');
+check(mods?.refused?.some((m) => m.address === '7E2/7EA') && mods?.no_answer?.some((m) => m.includes('712/77C')),
+  'modules that refuse or do not answer are listed separately');
+const afterModules = await call('read_live_data', { sensors: ['rpm'] });
+check(afterModules?.data?.rpm?.value > 0, 'OBD reads go to the engine again after reading modules');
 
 // A misspelled name gets a note; the other sensors are still read.
 const typo = await call('read_live_data', { sensors: ['rpm', 'rmp'] });

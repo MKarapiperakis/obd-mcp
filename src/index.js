@@ -39,6 +39,7 @@ import { listSerialPorts } from './transports.js';
 import { PIDS, DEFAULT_SNAPSHOT } from './pids.js';
 import { registerPrompts } from './prompts.js';
 import { SAFETY_INSTRUCTIONS } from './safety.js';
+import { findMakeProfile, modulesFor } from './modules.js';
 import { writeReportPdf, DEFAULT_LABELS } from './report.js';
 
 // One driver for the whole server: there's one adapter, and every tool shares it.
@@ -246,6 +247,41 @@ server.registerTool('read_fault_codes', {
   const codes = await elm.readDtcs();
   return json({ count: codes.length, codes });
 }, 'read_fault_codes'));
+
+// UDS 19 02 on every module we know an address for: the standard OBD range (engine,
+// gearbox...) plus the make's modules (ABS, airbag, cluster...), see modules.js. The make
+// comes from set_vehicle, or else from the VIN. Read-only: 19 02 only reads.
+server.registerTool('read_module_codes', {
+  description: 'Read fault codes from every control module this server knows for the car\'s make (engine, gearbox, ABS, airbag, power steering, instrument cluster, body...), not only the engine. Shows faults behind the ABS, airbag and other warning lights. Codes look like C0035-1C (code + failure type). Read-only. Needs a CAN car (about 2008 on). Explain each code in plain language, say which module it comes from, and whether it is active now or only stored.',
+}, guard(async () => {
+  // The make: from the car the user described, otherwise from the VIN.
+  let found = findMakeProfile(vehicle, null);
+  if (!found.profile) {
+    const vin = await elm.readVin().catch(() => null);
+    found = findMakeProfile(null, vin);
+  }
+  const { profile, source } = found;
+  const results = await elm.readModuleDtcs(modulesFor(profile));
+
+  const address = (m) => `${m.tx}/${m.rx}`;
+  const answered = results.filter((m) => m.answered && m.codes);
+  return json({
+    at: new Date().toISOString(),
+    make: profile ? { profile: profile.label, from: source } : null,
+    note: profile
+      ? 'Module addresses beyond the standard OBD range come from public community sources and are not verified on every model. "No answer" means no module was found at that address: it does NOT mean that system has no fault.'
+      : 'Make unknown or not in the module table: only the standard OBD addresses (engine, usually the gearbox) were asked. Set the car with set_vehicle (VW group, Ford, Hyundai/Kia, Toyota/Lexus are supported) to also read ABS, airbag and other modules.',
+    summary: {
+      modules_asked: results.length,
+      modules_answered: results.filter((m) => m.answered).length,
+      total_codes: answered.reduce((n, m) => n + m.codes.length, 0),
+      codes_active_now: answered.reduce((n, m) => n + m.codes.filter((c) => c.active_now).length, 0),
+    },
+    modules: answered.map((m) => ({ module: m.name, address: address(m), codes: m.codes })),
+    refused: results.filter((m) => m.answered && !m.codes).map((m) => ({ module: m.name, address: address(m), reason: m.note.replace(/^refused: /, '') })),
+    no_answer: results.filter((m) => !m.answered).map((m) => `${m.name} (${address(m)})`),
+  });
+}, 'read_module_codes'));
 
 // Mode 01 PID 01: check-engine light, code count and readiness monitors (self-tests).
 // Answers "is the light on?", "will it pass an emissions inspection?" and, for a used

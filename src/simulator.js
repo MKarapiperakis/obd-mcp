@@ -72,7 +72,7 @@ export class Simulator {
   // odometerKm / engineHours: the car's lifetime counters (PIDs A6 and 7F). The defaults
   // fit together (98,450 km in 2,140 engine hours = 46 km/h on average). Pass null to
   // simulate a car that doesn't report one.
-  constructor({ dtcs = [[0x01, 0x71]], odometerKm = 98450.3, engineHours = 2140 } = {}) {
+  constructor({ dtcs = [[0x01, 0x71]], odometerKm = 98450.3, engineHours = 2140, modules = null } = {}) {
     // Remember when the "engine" started, so values can change over time.
     this.start = Date.now();
 
@@ -96,6 +96,25 @@ export class Simulator {
     // Lifetime counters (the mileage check compares them with the dashboard). Never reset.
     this.odometerKm = odometerKm;    // PID A6
     this.engineHours = engineHours;  // PID 7F
+
+    // Which module the adapter is talking to (ATSH). 7DF = the OBD broadcast, the default.
+    this.header = '7DF';
+
+    // The other control modules of this (VW group) car and their fault codes, for UDS
+    // 19 02 (see modules.js). Each code: 3 code bytes + a status byte.
+    //   ABS:     C0035-1C (front left wheel speed sensor, voltage out of range), active now
+    //            and confirmed, ABS light on (status AF); and U0100-00, stored, not active (28)
+    //   Airbag:  B0001-13 (driver frontal stage 1 circuit open), stored, not active (28)
+    //   7E1 (gearbox): answers, no codes.  7E2: doesn't speak UDS (refuses, 7F 19 11).
+    //   Every other address: no module (NO DATA).
+    // The engine (7E0) reports this.dtcs, the same codes as mode 03.
+    this.modules = modules ?? {
+      '713': [[0x40, 0x35, 0x1c, 0xaf], [0xc1, 0x00, 0x00, 0x28]],
+      '715': [[0x80, 0x01, 0x13, 0x28]],
+      '714': [],
+      '7E1': [],
+      '7E2': 'not_uds',
+    };
   }
 
   // -----------------------------------------------------------------------------------
@@ -143,8 +162,26 @@ export class Simulator {
       if (cmd === 'ATZ') return 'ELM327 v1.5 (simulated)';               // reset: prints its version
       if (cmd === 'ATRV') return `${this.state().voltage.toFixed(1)}V`;   // read battery voltage
       if (cmd === 'ATDPN') return 'A6';                                   // which protocol? A6 = auto-detected CAN 11-bit 500k
+      if (cmd.startsWith('ATSH')) { this.header = cmd.slice(4); return 'OK'; } // talk to another module
+      if (cmd === 'ATZ' || cmd === 'ATD') this.header = '7DF';
       return 'OK';                                                        // every other setting: just accept it
     }
+
+    // ---- UDS 19 02: fault codes of the module addressed with ATSH ----------------------
+    // Reply: 59 02, the status availability mask (FF), then 4 bytes per code. Two codes
+    // (11 bytes) don't fit in one CAN frame, so canReply splits them like a real module.
+    if (cmd.startsWith('1902')) {
+      const codes = this.header === '7E0' || this.header === '7DF'
+        ? this.dtcs.map(([a, b]) => [a, b, 0x00, 0xaf])
+        : this.modules[this.header];
+      if (codes === undefined) return 'NO DATA';
+      if (codes === 'not_uds') return '7F 19 11';
+      return canReply([0x59, 0x02, 0xff, ...codes.flat()]);
+    }
+
+    // The OBD requests below go to the engine (7DF broadcast or 7E0). Another module
+    // doesn't answer them, as in a real car.
+    if (this.header !== '7DF' && this.header !== '7E0') return 'NO DATA';
 
     // ---- Mode 03: read stored fault codes -------------------------------------------
     // Reply: "43" (0x40 + 3), the number of codes (CAN cars send this), then the code

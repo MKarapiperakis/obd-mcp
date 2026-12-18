@@ -97,6 +97,21 @@ ${RULES}`,
 ${RULES}`,
   },
   {
+    name: 'module_codes',
+    title: 'Fault codes from every module (ABS, airbag, gearbox...)',
+    description: 'Read the fault codes of every control module the server knows for this make, not only the engine: ABS, airbag, gearbox, power steering, instrument cluster, body. Explains warning lights other than check-engine.',
+    args: { target, vehicle, details },
+    text: (a) => `Read the fault codes from all the control modules of my car, not only the engine.${a.details ? `\nWhat I noticed: ${a.details}` : ''}
+
+1. ${CONNECT(a)} The car's make decides which modules can be read, so if it isn't known, ask for it (once, still optional: without it only the engine and gearbox are read).
+2. Tell me in one sentence that this only reads data and changes nothing in the car. Then call read_module_codes.
+3. Show one table: Module, Code (as returned, e.g. C0035-1C), Meaning (plain language, including the failure type after the dash, e.g. 1C = circuit voltage out of range), State (active now / stored / pending; and whether the module has a warning light on for it). Group by module, the modules with codes active now first.
+4. Below the table: which modules answered without codes (healthy), which refused (with the reason), and which gave no answer. Say clearly that "no answer" means the address isn't used on this car (or the module is asleep), not that the system is fault-free; and that the make-specific addresses are from community sources.
+5. End with what needs attention, most important first. Airbag, ABS/brake and power steering faults come first: say whether it is safe to drive or should be checked before driving. For codes that are only stored and not active, explain they may be old (e.g. a past low battery), and that a garage can confirm whether they return.
+
+${RULES}`,
+  },
+  {
     name: 'battery_check',
     title: 'Battery and charging check',
     description: 'Check battery voltage with the engine off and running, to tell a weak battery from a charging fault.',
