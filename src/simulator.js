@@ -73,8 +73,9 @@ export class Simulator {
   // fit together (98,450 km in 2,140 engine hours = 46 km/h on average). Pass null to
   // simulate a car that doesn't report one.
   constructor({ dtcs = [[0x01, 0x71]], odometerKm = 98450.3, engineHours = 2140, modules = null, car = 'vw' } = {}) {
-    // Which car to play: 'vw' (default: a VW whose modules speak UDS) or 'kia' (a
-    // 2013-style Kia whose modules only speak KWP2000, the older protocol).
+    // Which car to play: 'vw' (default: a VW whose modules speak UDS), 'kia' (a
+    // 2013-style Kia whose modules only speak KWP2000, the older protocol), or 'drive'
+    // (the same VW, driving instead of idling: see #driving).
     this.car = car;
     this.vin = car === 'kia' ? 'KNAFX411BD5000001' : 'WVWZZZ1KZ6W000001'; // made-up VINs in a realistic format
 
@@ -175,6 +176,7 @@ export class Simulator {
   // Called on every request, so each reading is slightly different.
   // -----------------------------------------------------------------------------------
   state() {
+    if (this.car === 'drive') return this.#driving();
     const t = (Date.now() - this.start) / 1000; // seconds since start
 
     // A slow wave between -1 and +1 (a full cycle takes ~19 s). Added to a few values
@@ -195,6 +197,37 @@ export class Simulator {
       fuel: 63,                                      // % tank
       maf: 3.4 + wobble * 0.3,                       // mass air flow, g/s
       runtime: Math.floor(t),                        // seconds since engine start
+    };
+  }
+
+  // The same car on the road: a one-minute loop of pulling away, cruising, overtaking and
+  // stopping, so the live dashboard has something to show. Each row of the plan is
+  // [second, speed in km/h, throttle %]; the values in between are interpolated.
+  #driving() {
+    const t = (Date.now() - this.start) / 1000;
+    const plan = [[0, 0, 14], [4, 0, 14], [6, 12, 42], [18, 62, 46], [21, 64, 24], [32, 66, 25],
+      [34, 72, 70], [41, 108, 72], [44, 110, 27], [50, 106, 25], [52, 96, 13], [59, 0, 13], [60, 0, 14]];
+    const s = t % 60;
+    const i = plan.findIndex(([at]) => at > s);
+    const [a, b] = [plan[i - 1], plan[i]];
+    const mix = (n) => a[n] + ((s - a[0]) / (b[0] - a[0])) * (b[n] - a[n]);
+    const speed = mix(1);
+    const throttle = mix(2);
+
+    // The gearbox: rpm = speed x a factor per gear, shifting up at fixed speeds.
+    const perKmh = [115, 68, 46, 34, 27][[18, 38, 60, 88].filter((v) => speed >= v).length];
+    const rpm = Math.max(790, speed * perKmh) + Math.random() * 25;
+    const load = Math.min(98, 18 + (throttle - 13) * 1.25 + Math.random() * 2);
+    return {
+      rpm, speed: Math.round(speed), throttle, load,
+      coolant: Math.min(91, 60 + t * 0.4),           // already warm; reaches 90 in about a minute
+      iat: 24,
+      stft: 5 + Math.sin(t / 2) * 3 + Math.random(), // hunts more than at idle
+      ltft: 9,
+      voltage: 14.0 + Math.random() * 0.15,
+      fuel: 63,
+      maf: (rpm * load) / 24000,                     // air flow grows with rpm and load
+      runtime: Math.floor(t),
     };
   }
 

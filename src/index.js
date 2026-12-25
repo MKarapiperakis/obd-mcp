@@ -41,6 +41,7 @@ import { registerPrompts } from './prompts.js';
 import { SAFETY_INSTRUCTIONS } from './safety.js';
 import { findMakeProfile, modulesFor, compareVin } from './modules.js';
 import { writeReportPdf, DEFAULT_LABELS } from './report.js';
+import { Dashboard, openInBrowser } from './dashboard.js';
 
 // One driver for the whole server: there's one adapter, and every tool shares it.
 const elm = new Elm327();
@@ -76,6 +77,11 @@ const vehicleStatus = () => vehicle
     vehicle: null,
     vehicle_hint: 'Car model unknown. Optionally ask the user once for make, model, year and engine/fuel type (it sharpens the diagnosis: manufacturer-specific codes, diesel vs petrol ranges, known issues of the model), say they can skip it, and call set_vehicle if they answer. If they skip, continue without it and do not ask again.',
   };
+
+// The car on one line, for the report and the dashboard, or null when unknown.
+const vehicleLine = () => vehicle
+  && (vehicle.description ?? ['year', 'make', 'model', 'engine', 'fuel', 'transmission'].map((k) => vehicle[k]).filter(Boolean).join(' '))
+    + (vehicle.notes ? ` (${vehicle.notes})` : '');
 
 // A record of what was read in this session, for save_report's "readings" appendix: the
 // raw tool results, so the report shows the real numbers and not only Claude's summary.
@@ -161,6 +167,7 @@ server.registerTool('list_adapters', {
   hints: {
     simulator: 'sim',
     simulator_older_car: 'sim:kia (a 2013 Kia whose modules speak KWP2000)',
+    simulator_driving: 'sim:drive (the car on the road instead of idling, for the live dashboard)',
     wifi_elm327: 'tcp://192.168.0.10:35000',
     windows_bluetooth: 'COMx (the outgoing port of the paired adapter)',
     linux_bluetooth: '/dev/rfcomm0 (bind with: sudo rfcomm bind 0 <MAC>)',
@@ -171,7 +178,7 @@ server.registerTool('list_adapters', {
 // .describe() = extra help text Claude sees for that argument.
 // If Claude sends the wrong type, the SDK rejects the call before our handler runs.
 server.registerTool('connect', {
-  description: 'Connect to the OBD-II adapter. target is "sim" for the simulator ("sim:kia" for an older car whose modules speak KWP2000), "tcp://host:port" for WiFi adapters, or a serial path like COM5 or /dev/rfcomm0. The car ignition should be ON.',
+  description: 'Connect to the OBD-II adapter. target is "sim" for the simulator ("sim:kia" for an older car whose modules speak KWP2000, "sim:drive" for a car being driven), "tcp://host:port" for WiFi adapters, or a serial path like COM5 or /dev/rfcomm0. The car ignition should be ON.',
   inputSchema: {
     target: z.string(),
     baud_rate: z.number().int().optional().describe('Serial only. Most ELM327 clones use 38400; some use 9600 or 115200.'),
@@ -617,10 +624,7 @@ server.registerTool('save_report', {
   // connection, or the last one of the session if it was closed since.
   const vin = journal.findLast((e) => e.tool === 'read_vehicle_info' && e.result?.vin)?.result.vin;
   const adapter = elm.info?.adapter ? elm.info : journal.findLast((e) => e.tool === 'connect' && e.result?.adapter)?.result;
-  const car = vehicle
-    ? (vehicle.description ?? ['year', 'make', 'model', 'engine', 'fuel', 'transmission'].map((k) => vehicle[k]).filter(Boolean).join(' '))
-      + (vehicle.notes ? ` (${vehicle.notes})` : '')
-    : L.not_given;
+  const car = vehicleLine() ?? L.not_given;
   const meta = {
     title: title || L.title,
     date: formatDate(now, language),
@@ -637,6 +641,43 @@ server.registerTool('save_report', {
   const { pages, font } = await writeReportPdf(file, meta, report, readings);
   return json({ file, pages, readings_included: readings.length, font });
 }));
+
+// =====================================================================================
+// The live dashboard (dashboard.js): a page in the user's browser, on this computer only
+// unless the user asks for access from their phone
+// =====================================================================================
+const dashboard = new Dashboard({
+  elm,
+  getContext: () => ({ vehicle: vehicleLine(), logging: !!logger }),
+});
+
+server.registerTool('open_dashboard', {
+  description: 'Open a live dashboard in the user\'s browser: gauges, charts of the last minutes, fault codes and readiness, updated several times per second straight from the car. Use it when the user wants to watch the car live. It is read-only and only reachable from this computer, unless phone access is turned on. Works before connecting too: the page starts as soon as an adapter is connected. The other tools keep working while it is open. Give the user the returned url.',
+  inputSchema: {
+    open_browser: z.boolean().default(true).describe('false = only return the address, without opening the browser'),
+    phone_access: z.boolean().optional().describe('true = also make it reachable from a phone in the same local network and show a QR code for it on the page; false = turn that off again. Only pass it when the user asks: it opens the page to their network, over unencrypted HTTP. Leave out to keep it as it is.'),
+  },
+}, guard(async ({ open_browser = true, phone_access }) => {
+  const url = await dashboard.start(Number(process.env.OBD_DASHBOARD_PORT) || 0);
+  if (phone_access === true) await dashboard.enablePhone();
+  if (phone_access === false) await dashboard.disablePhone();
+  const opened = open_browser ? await openInBrowser(url) : false;
+  return json({
+    url,
+    browser_opened: opened,
+    connected: elm.connected,
+    phone_access: !!dashboard.phone,
+    ...(dashboard.phone && {
+      phone_url: dashboard.phoneUrl,
+      phone_note: 'The page on the computer shows the QR code to scan. The phone must be in the same network. If it cannot open the link, the firewall is the usual reason: Windows asks once whether Node.js may use the network, and on a network marked public it must be allowed for public networks too.',
+    }),
+    note: 'The page works while this Claude session is running. The car is only read while the page is open.',
+  });
+}));
+
+// The Claude app has closed: stop the web server, which would otherwise keep this process alive.
+process.stdin.on('end', () => dashboard.close());
+
 // =====================================================================================
 // Startup
 // =====================================================================================

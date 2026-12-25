@@ -85,13 +85,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- 1. The server lists all its tools ----------------------------------------------
 const { tools } = await client.listTools();
 console.log('tools:', tools.map((t) => t.name).join(', '));
-check(tools.length === 19, `expected 19 tools, got ${tools.length}`);
+check(tools.length === 20, `expected 20 tools, got ${tools.length}`);
 
 // ...and its ready-made workflows (prompts.js). Fetch one to check it builds a message
 // that includes the argument we pass.
 const { prompts } = await client.listPrompts();
 console.log('prompts:', prompts.map((p) => p.name).join(', '));
-check(prompts.length === 15, `expected 15 prompts, got ${prompts.length}`);
+check(prompts.length === 16, `expected 16 prompts, got ${prompts.length}`);
 const prompt = await client.getPrompt({ name: 'check_engine', arguments: { details: 'rough idle when cold' } });
 const promptText = prompt.messages[0]?.content?.text ?? '';
 check(promptText.includes('rough idle when cold') && promptText.includes('read_fault_codes'),
@@ -342,7 +342,15 @@ const statusAfter = await call('get_status');
 check(!statusAfter?.logging_stopped, 'once collected, the interrupted log is no longer reported');
 wifi.close();
 
+// ---- The live dashboard (test/dashboard.js tests it in depth) -------------------------
+const dash = await call('open_dashboard', { open_browser: false });
+check(dash?.browser_opened === false && (await fetch(dash.url)).status === 200, 'open_dashboard should serve the page');
+
+const serverPid = transport.pid;
 await client.close(); // also stops the server process
+let running = true;
+try { process.kill(serverPid, 0); } catch { running = false; } // signal 0 = only check that it exists
+check(!running, 'the server should exit with the client, also with the dashboard started');
 
 // ---- Result -------------------------------------------------------------------------
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nall checks passed');

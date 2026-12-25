@@ -97,6 +97,20 @@ ${RULES}`,
 ${RULES}`,
   },
   {
+    name: 'dashboard',
+    title: 'Open the live dashboard',
+    description: 'Open a page in the browser with live gauges, charts, fault codes and readiness.',
+    args: { target, vehicle },
+    text: (a) => `Open the live dashboard for my car.
+
+1. ${CONNECT(a)}
+2. Call open_dashboard. Only if I ask for it on my phone, pass phone_access: true and tell me to scan the QR code on the page.
+3. Give me the link and one line on what the page shows. Don't read the sensors yourself unless I ask: the page does it.
+4. If I am going to drive, remind me that a passenger should watch the page, not me.
+
+${RULES}`,
+  },
+  {
     name: 'module_codes',
     title: 'Fault codes from every module (ABS, airbag, gearbox...)',
     description: 'Read the fault codes of every control module the server knows for this make, not only the engine: ABS, airbag, gearbox, power steering, instrument cluster, body. Explains warning lights other than check-engine.',

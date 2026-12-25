@@ -14,7 +14,11 @@ The obd server reads the car; you do the reasoning. It returns raw facts (codes 
 3. **Start broad, then narrow.** `read_readiness` and `read_fault_codes` first, then only the live data that tests your hypotheses. Don't dump all sensors without a reason.
 4. **Combine readings.** A single value rarely proves anything. For example, a lean code is confirmed by positive fuel trims, and a vacuum leak is suggested when trims improve at higher rpm.
 5. **Report for a non-mechanic.** Plain language first, then detail. For every finding say: what it means, how sure you are, how urgent it is (safe to drive / get it checked soon / stop driving), and what the user can check themselves.
-6. **Match a workflow when one fits.** The `/obd:*` commands cover the common cases (check-engine, health-check, battery-check, warm-up-test, fuel-trims, drive-log, clear-codes, used-car-check, mileage-check, emissions-ready, export-report). For a free-text question, follow the closest one's steps.
+6. **Match a workflow when one fits.** The `/obd:*` commands cover the common cases (check-engine, health-check, dashboard, battery-check, warm-up-test, fuel-trims, drive-log, clear-codes, used-car-check, mileage-check, emissions-ready, export-report). For a free-text question, follow the closest one's steps.
+
+## Live dashboard
+
+When the user wants to watch the car live rather than get one reading, call `open_dashboard`. The page reads the car by itself, so don't poll the sensors for it. Your other tools keep working while it is open; a scan of all modules makes the page wait. Pass `phone_access: true` only when the user asks for it on their phone, since it opens the page to their network. A question about something on the page ("why did the rpm jump?") needs a fresh reading or a drive log: you can't see the page.
 
 ## Exporting a report
 

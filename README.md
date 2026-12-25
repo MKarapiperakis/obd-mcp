@@ -8,6 +8,8 @@ Use it in three ways, all at the same time:
 - **Pick a ready-made workflow** for the common cases: `/obd:check-engine`, `/obd:health-check`, `/obd:used-car-check`, `/obd:mileage-check`... (see [Workflows](#ready-made-workflows))
 - **Hand a hard case to the `mechanic` agent**, which takes several rounds of readings and returns a diagnosis
 
+You can also watch the car live on a [dashboard](#live-dashboard) in your browser or on your phone: `/obd:dashboard`.
+
 It's read-only by design. The only thing it can change is clearing fault codes, and that tool refuses to run without explicit confirmation.
 
 For a full technical walkthrough (architecture, protocols, byte-level decoding, message traces and diagrams), see the Word document [`docs/obd-mcp-technical-guide.docx`](docs/obd-mcp-technical-guide.docx).
@@ -32,9 +34,9 @@ npm install
 npm test
 ```
 
-`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, cut-off sensor replies, unknown sensor names, the mileage counters (including a multi-frame engine run time and what clearing codes resets), two overlapping connects and a dropped connection, all against a fake adapter. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results, including setting the car model and exporting a PDF report (in English and in another language, with and without the readings appendix, and that a file name can't escape the report folder). It also checks that misspelled sensor names are caught, that a log stopped mid-reading doesn't leak into the next one, that a log with a cut-off last line can still be analysed, and that `analyse_log` refuses files outside the log folder. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
+`npm test` first runs the driver tests (`test/driver.js`): long multi-line fault-code replies, late replies after a timeout, an adapter that never answers, a car that doesn't answer the fault-code request, cut-off sensor replies, unknown sensor names, the mileage counters (including a multi-frame engine run time and what clearing codes resets), two overlapping connects and a dropped connection, all against a fake adapter. Next come the dashboard tests (`test/dashboard.js`): who can open the page, live data, phone access, malformed requests and an adapter that drops replies. They never open anything to the network. Then it starts the server exactly the way Claude does, connects to the simulator, calls every tool, checks the workflow prompts and checks the results, including setting the car model and exporting a PDF report (in English and in another language, with and without the readings appendix, and that a file name can't escape the report folder). It also checks that misspelled sensor names are caught, that a log stopped mid-reading doesn't leak into the next one, that a log with a cut-off last line can still be analysed, and that `analyse_log` refuses files outside the log folder. Last, it connects over TCP to a fake WiFi adapter and cuts the connection during a drive log. It should end with `all checks passed`.
 
-The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean), one unfinished readiness self-test and a consistent mileage history (98,450 km on the ECU odometer, 2,140 engine hours), so every feature can be tried at a desk. It answers the way a modern CAN car does, including long replies split over several lines (the VIN, three or more fault codes, or the engine run time). `sim` plays a VW whose control modules (ABS, airbag...) speak UDS; `sim:kia` plays a 2013 Kia whose modules only speak KWP2000, the older protocol, to try the module commands on an older car.
+The simulator is a fake idling engine that warms up over about two minutes, has one stored fault code (`P0171`, system too lean), one unfinished readiness self-test and a consistent mileage history (98,450 km on the ECU odometer, 2,140 engine hours), so every feature can be tried at a desk. It answers the way a modern CAN car does, including long replies split over several lines (the VIN, three or more fault codes, or the engine run time). `sim` plays a VW whose control modules (ABS, airbag...) speak UDS; `sim:kia` plays a 2013 Kia whose modules only speak KWP2000, the older protocol, to try the module commands on an older car; `sim:drive` plays the VW on the road, in a one-minute loop of pulling away, cruising, overtaking and stopping, to try the live dashboard.
 
 ## Connect it to Claude
 
@@ -106,6 +108,7 @@ Common diagnostic tasks, each a fixed sequence of readings plus what "normal" lo
 | `/obd:check-engine [symptoms]` | `check_engine` | Reads the codes and the live data that confirm or rule out the usual causes; ranks causes, urgency, next steps |
 | `/obd:health-check` | `health_check` | Codes, readiness, all sensors and battery in one table with OK / watch / problem |
 | `/obd:all-sensors` | `all_sensors` | Every sensor the car reports in one table: sensor, value and a short explanation of what it means and whether it looks normal; lists the sensors the car doesn't support |
+| `/obd:dashboard [adapter] [phone]` | `dashboard` | Opens a [live dashboard](#live-dashboard) in your browser: gauges, charts, fault codes and readiness. With `phone`, also shows a QR code to open it on your phone |
 | `/obd:module-codes [warning light]` | `module_codes` | Fault codes from every control module, not only the engine: ABS, airbag, gearbox, power steering, cluster, body (VW group, Ford, Hyundai/Kia, Toyota/Lexus; engine and gearbox on other makes). Read-only |
 | `/obd:module-summary [module address]` | `module_summary` | One line per control module: number of fault codes, faults it can detect, and how many of its self-tests haven't run since its codes were cleared (spots modules cleared recently, e.g. before a sale). With an address, lists every code that module supports. Read-only |
 | `/obd:module-vins [what you know]` | `module_vins` | The VIN stored in each control module, compared with the car's own VIN: a different or blank VIN shows a module that was replaced or comes from another car. Read-only |
@@ -123,15 +126,43 @@ Text after a command is passed along, so `/obd:check-engine rough idle when cold
 
 **The car model (optional).** Knowing the make, model, year and engine helps Claude read manufacturer-specific codes, use diesel or petrol ranges and check a model's known weak points first. If the car isn't known yet, every workflow asks for it once at the start and you can skip it. To avoid the question, set it once: the plugin's **Car** setting (`claude plugin configure obd`), `OBD_VEHICLE` for the server, or the `vehicle` argument of the server prompts. Leave it empty if you check different cars (e.g. used cars before buying).
 
+## Live dashboard
+
+`/obd:dashboard` (or just *"open the live dashboard"*) opens a page in your browser with gauges, charts of up to the last 10 minutes, fault codes and readiness. The readings go straight from the car to the page, so watching it uses no tokens, and you can keep asking Claude questions while it is open.
+
+<img src="assets/dashboard.png" alt="Live dashboard with gauges, fault codes and charts, and a tooltip explaining the long-term fuel trim" width="700">
+
+To try it without a car, connect to `sim:drive`, a simulated car being driven: `/obd:dashboard sim:drive`. Or without Claude, from a clone: `npm run dashboard`.
+
+- **Tooltips.** Hover over anything (or reach it with Tab, or tap it) to see what it means in plain words, what is normal, and what the current value says. The ranges are for petrol engines, the same ones Claude uses.
+- **Charts.** Move the mouse over a chart, or tap it or slide a finger along it, to see the values at that moment in all charts. **Pause** holds them still; **Show as table** gives the lowest, average and highest value of each sensor.
+- **Old readings are marked.** If the car stops sending a value, its gauge turns grey and shows when it was last read.
+- **Speed.** An OBD adapter reads one sensor at a time. Rpm, speed, load and throttle are read in every round and the other sensors in turn. While Claude scans all the modules, the page waits.
+- **Private.** The page is served on `127.0.0.1` only, with a random token in its address, and loads nothing from the internet.
+- **Read-only.** There is no button to clear codes; that stays in the chat, with your confirmation.
+- The car is only read while the page is open, and the page works as long as the Claude session runs. Don't watch it while driving: leave that to a passenger.
+
+### On your phone
+
+<img src="assets/dashboard-phone.png" alt="The dashboard on a phone" width="240">
+
+1. Connect the phone to the same network as the computer: your WiFi, or the phone's own hotspot when you're in the car.
+2. Click **Open on phone** on the dashboard, or type `/obd:dashboard phone`.
+3. Scan the QR code with the phone's camera and open the link.
+
+The first time, Windows may ask whether Node.js may use the network: allow it. If Windows has marked your network as **public**, allow it on public networks too, or better, mark your home network as **private** in Settings → Network & internet.
+
+Phone access is **off until you turn it on**, and ends when you turn it off or close the Claude session. Each time gives a new link; the old one stops working. The phone can watch and re-read the fault codes, but not clear them. The link isn't encrypted, so others in the same network could see the readings: use it on your own WiFi or hotspot, not on public WiFi. The QR code is made on your computer, not by an online service.
+
 ## What the Claude Code plugin contains
 
 Installing the `obd` plugin adds all of the following at once. Each part also has its own file in this repository, listed in the last column.
 
 | Part | Name | How you use it | File |
 |---|---|---|---|
-| MCP server | `obd` | Started automatically; gives Claude the [19 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
-| Commands (15) | `/obd:check-engine`, `/obd:health-check`, `/obd:all-sensors`, `/obd:module-codes`, `/obd:module-summary`, `/obd:module-vins`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:export-report` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
-| MCP prompts (15) | `check_engine`, `health_check`, `all_sensors`, `module_codes`, `module_summary`, `module_vins`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `export_report` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
+| MCP server | `obd` | Started automatically; gives Claude the [20 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
+| Commands (16) | `/obd:check-engine`, `/obd:health-check`, `/obd:all-sensors`, `/obd:dashboard`, `/obd:module-codes`, `/obd:module-summary`, `/obd:module-vins`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:export-report` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
+| MCP prompts (16) | `check_engine`, `health_check`, `all_sensors`, `dashboard`, `module_codes`, `module_summary`, `module_vins`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `export_report` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
 | Skill | `obd-diagnostics` | Loaded automatically when you ask about your car in your own words | `skills/obd-diagnostics/SKILL.md` |
 | Agent | `mechanic` | Ask for it by name, or Claude hands it a complex case. Listed under `/agents` | `agents/mechanic.md` |
 | Settings | Adapter (`target`), Car (`vehicle`, optional) | Asked at install; change with `claude plugin configure obd`. Passed to the server as `OBD_TARGET` and `OBD_VEHICLE` | `.claude-plugin/plugin.json` |
@@ -195,12 +226,13 @@ Notes:
 | Command | What it does |
 |---|---|
 | `npm start` | Run the MCP server on stdio (normally Claude starts it for you) |
-| `npm test` | Driver tests, then an end-to-end test of every tool against the simulator |
+| `npm test` | Driver tests, dashboard tests, then an end-to-end test of every tool against the simulator |
 | `npm run build:exe` | Build `dist/obd-mcp(.exe)` |
 | `npm run check:pids` | Check the byte-to-value formulas against hand-worked examples |
 | `npm run try:sim` | Talk to the simulator directly and see raw vs decoded replies |
 | `npm run try:transport -- <target>` | Send raw commands to an adapter and print exactly what comes back |
 | `npm run try:driver -- <target>` | Use the driver: sensors, fault codes, VIN, battery voltage |
+| `npm run dashboard -- <target>` | Open the live dashboard without Claude (default: `sim:drive`) |
 
 `<target>` is `sim` (the default), a serial port such as `COM5`, or `tcp://host:port`.
 
@@ -208,11 +240,12 @@ Notes:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OBD_TARGET` | none | Connect automatically on start: `sim`, `sim:kia`, `COM5`, `/dev/rfcomm0`, `tcp://192.168.0.10:35000` |
+| `OBD_TARGET` | none | Connect automatically on start: `sim`, `sim:kia`, `sim:drive`, `COM5`, `/dev/rfcomm0`, `tcp://192.168.0.10:35000` |
 | `OBD_BAUD` | `38400` | Serial speed. Try `9600` or `115200` if connecting times out |
 | `OBD_MCP_LOG_DIR` | `~/obd-mcp-logs` | Where drive logs (`.jsonl`) are saved |
 | `OBD_MCP_REPORT_DIR` | `~/obd-mcp-reports` | Where exported conversation reports (`.pdf`) are saved |
 | `OBD_MCP_PDF_FONT` / `OBD_MCP_PDF_FONT_BOLD` | a system font | A `.ttf` font for the PDF reports. By default Arial or Segoe UI (Windows), Arial (macOS), DejaVu / Liberation / Noto Sans (Linux) is embedded, so Greek and other non-Latin text prints correctly. Without any of them the report falls back to Helvetica, which only covers Western European letters |
+| `OBD_DASHBOARD_PORT` | any free port | Fixed port for the live dashboard |
 | `OBD_VEHICLE` | none | The car, in free text, e.g. `2015 VW Golf 1.4 TSI petrol`. Without it, Claude asks once (optional) |
 
 ## Tools Claude can use
@@ -224,6 +257,7 @@ Notes:
 | `list_sensors` | The sensor names this server can decode |
 | `read_live_data` | Current values: rpm, speed, temperatures, load, fuel trims, voltage, fuel level (or the sensors you name). A misspelled name gets a note; the other sensors are still read |
 | `read_all_sensors` | Every sensor the server knows, read once: the ones the car reports (value and unit) and a list of the ones it doesn't support |
+| `open_dashboard` | Start the live dashboard and open it in the browser. With `phone_access: true`, also make it reachable from a phone in the same network and show a QR code; `false` turns that off |
 | `read_fault_codes` | Stored trouble codes such as `P0171`. Claude explains what they mean |
 | `read_module_codes` | Fault codes from every control module the server knows for the car's make (UDS `19 02`, fault statuses only; older modules that refuse UDS are asked again in KWP2000, `18`): engine, gearbox, ABS, airbag, power steering, cluster, body. Make from `set_vehicle` or the VIN. CAN cars only. Module addresses: `src/modules.js` |
 | `read_module_summary` | Per module: number of fault codes (UDS `19 01`), number of faults it can detect and how many of its self-tests haven't run since its codes were cleared (`19 0A`). With `module`, also every code that module supports |
@@ -248,7 +282,12 @@ src/modules.js       control-module addresses per make, UDS fault-code decoding
 src/index.js         MCP server and tool definitions
 src/prompts.js       ready-made workflows offered as MCP prompts
 src/report.js        PDF layout of the conversation report (pdfkit)
+src/dashboard.js     live dashboard: local web server and polling loop
+src/dashboard-page.js  the dashboard page (HTML, CSS, browser JavaScript)
+src/dashboard-help.js  texts of the dashboard's tooltips
+src/phone.js         phone access: this computer's network address and the QR code
 test/driver.js       driver tests against a fake adapter (multi-line replies, timeouts, drops)
+test/dashboard.js    dashboard tests: access checks, live data, phone access, dropped replies
 test/smoke.js        end-to-end test through a real MCP client
 scripts/build-exe.js single-executable build
 scripts/plugin-start.js  starts the server for the Claude Code plugin (installs dependencies on first run)
@@ -268,6 +307,8 @@ Add an entry to `PROMPTS` in `src/prompts.js` (for every MCP client) and a match
 
 Add an entry to `PIDS` in `src/pids.js` with the formula from the [OBD-II PID list](https://en.wikipedia.org/wiki/OBD-II_PIDs). To test it without a car, add a matching line in `src/simulator.js` that encodes a value the opposite way. Not every car supports every PID; unsupported ones come back as `null` with a note.
 
+To show it on the live dashboard too, add its name to `FAST` or `SLOW` in `src/dashboard.js`, its label, decimals and place to `src/dashboard-page.js`, and its tooltip to `src/dashboard-help.js`. The normal ranges in the tooltips are those of `skills/obd-diagnostics/SKILL.md`: change them in both places.
+
 ## Troubleshooting
 
 | Problem | Try |
@@ -283,6 +324,9 @@ Add an entry to `PIDS` in `src/pids.js` with the formula from the [OBD-II PID li
 | First reading is very slow | Normal: the adapter is detecting the car's protocol, which can take 10+ seconds on clones |
 | `ECONNREFUSED` / timeout on `tcp://` | Make sure your computer is on the adapter's WiFi network |
 | Port is busy | Close other OBD apps (Torque, OBD Auto Doctor...) that hold the port open |
+| The phone can't open the dashboard | Check that both are in the same network (guest WiFi often keeps devices apart) and that the Windows firewall allows Node.js on this type of network. See [On your phone](#on-your-phone) |
+| `This link is no longer valid` on the dashboard | The link changes each time the server starts or phone access is turned on. Ask for the dashboard again, or scan the new QR code |
+| A gauge is grey with `Last read ...` | The car or adapter stopped answering for that sensor. It comes back by itself with the next reply; if all of them are grey, check the ignition and the adapter |
 | Tools don't appear in Claude | Check the path in the config, then fully restart the app. Claude Desktop logs are under Settings → Developer |
 
 ## Safety

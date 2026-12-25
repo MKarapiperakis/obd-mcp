@@ -6,11 +6,12 @@
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
-    "test": "node test/driver.js && node test/smoke.js",
+    "test": "node test/driver.js && node test/dashboard.js && node test/smoke.js",
     "check:pids": "node scripts/check-pids.js",
     "try:sim": "node scripts/try-simulator.js",
     "try:transport": "node scripts/try-transport.js",
     "try:driver": "node scripts/try-driver.js",
+    "dashboard": "node scripts/try-dashboard.js",
     "build:exe": "node scripts/build-exe.js"
   },
   "author": "Manos Karapiperakis",
@@ -21,6 +22,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "pdfkit": "^0.21.0",
+    "qrcode-generator": "^2.0.4",
     "serialport": "^13.0.0",
     "zod": "^4.6.7"
   },
