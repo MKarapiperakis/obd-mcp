@@ -1,0 +1,22 @@
+{
+  "model": "i20",
+  "names": ["i20"],
+  "source": "OBDb, https://github.com/OBDb/Hyundai-i20 (commit 16644978), CC BY-SA 4.0, adapted",
+  "sensors": [
+    { "name": "battery_voltage", "module": "7E0", "ask": "22E001", "byte": 4, "scale": 0.0681176, "empty": [0], "min": 5, "max": 16.5, "tested_years": [2021] },
+    { "name": "oil_temp", "module": "7E0", "ask": "22E001", "byte": 34, "scale": 0.75, "offset": -48, "min": -45, "max": 143, "tested_years": [2021] },
+
+    { "name": "odometer", "module": "7C6", "ask": "22B002", "byte": 6, "length": 3, "empty": [0], "min": 1, "max": 2000000, "tested_years": [2021] },
+    { "name": "odometer", "module": "7C6", "ask": "22B002", "byte": 9, "length": 3, "scale": 1.609344, "empty": [0], "min": 1, "max": 2000000, "tested_years": [2021], "comment": "A car set to miles sends 0 km and fills in this one instead." },
+
+    { "name": "tyre_pressure_front_left", "module": "7A0", "ask": "22C00B", "byte": 4, "scale": 0.01378952, "empty": [0], "min": 0.1, "max": 3.5, "tested_years": [2021] },
+    { "name": "tyre_pressure_front_right", "module": "7A0", "ask": "22C00B", "byte": 9, "scale": 0.01378952, "empty": [0], "min": 0.1, "max": 3.5, "tested_years": [2021] },
+    { "name": "tyre_pressure_rear_left", "module": "7A0", "ask": "22C00B", "byte": 14, "scale": 0.01378952, "empty": [0], "min": 0.1, "max": 3.5, "tested_years": [2021], "comment": "OBDb says byte 12. Its own recorded replies, and its Tucson and Sportage files, show 14." },
+    { "name": "tyre_pressure_rear_right", "module": "7A0", "ask": "22C00B", "byte": 19, "scale": 0.01378952, "empty": [0], "min": 0.1, "max": 3.5, "tested_years": [2021] },
+
+    { "name": "wheel_speed_front_left", "module": "7D1", "ask": "220104", "byte": 11, "min": 0, "max": 254, "tested_years": [2021] },
+    { "name": "wheel_speed_front_right", "module": "7D1", "ask": "220104", "byte": 12, "min": 0, "max": 254, "tested_years": [2021] },
+    { "name": "wheel_speed_rear_left", "module": "7D1", "ask": "220104", "byte": 14, "min": 0, "max": 254, "tested_years": [2021] },
+    { "name": "wheel_speed_rear_right", "module": "7D1", "ask": "220104", "byte": 13, "min": 0, "max": 254, "tested_years": [2021] }
+  ]
+}

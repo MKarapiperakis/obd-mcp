@@ -75,9 +75,10 @@ export class Simulator {
   constructor({ dtcs = [[0x01, 0x71]], odometerKm = 98450.3, engineHours = 2140, modules = null, car = 'vw' } = {}) {
     // Which car to play: 'vw' (default: a VW whose modules speak UDS), 'kia' (a
     // 2013-style Kia whose modules only speak KWP2000, the older protocol), or 'drive'
-    // (the same VW, driving instead of idling: see #driving).
+    // (the same VW, driving instead of idling: see #driving), or 'i20' (a 2021 Hyundai i20,
+    // also driving, that answers the brand-specific questions of brand-sensors.js).
     this.car = car;
-    this.vin = car === 'kia' ? 'KNAFX411BD5000001' : 'WVWZZZ1KZ6W000001'; // made-up VINs in a realistic format
+    this.vin = { kia: 'KNAFX411BD5000001', i20: 'NLHBN51GALZ000001' }[car] ?? 'WVWZZZ1KZ6W000001'; // made-up VINs in a realistic format
 
     // Remember when the "engine" started, so values can change over time.
     this.start = Date.now();
@@ -137,6 +138,17 @@ export class Simulator {
         '7D4': { kwp: true, faults: [[0x52, 0x90, 0x60]], formats: ['00'], vin: this.vin },
       };
     }
+    // The i20: UDS modules at Hyundai's addresses. ABS: the same wheel sensor fault as the VW,
+    // but only stored. The airbag module doesn't answer, as OBDb has no i20 where it did.
+    if (car === 'i20' && !modules) {
+      modules = {
+        '7E1': { letter: 0x07, faults: [], supported: 25, notRun: 0 },
+        '7D1': { letter: 0x40, faults: [[0x40, 0x35, 0x1c, 0x28]], supported: 40, notRun: 2, vin: this.vin },
+        '7D4': { letter: 0x40, faults: [], supported: 12, notRun: 0 },
+        '7C6': { letter: 0x80, faults: [], supported: 15, notRun: 0, vin: this.vin },
+        '7A0': { letter: 0x80, faults: [], supported: 30, notRun: 0 },
+      };
+    }
     this.modules = modules ?? {
       '713': { letter: 0x40, faults: [[0x40, 0x35, 0x1c, 0xaf], [0xc1, 0x00, 0x00, 0x28]], supported: 40, notRun: 2, vin: this.vin },
       '715': { letter: 0x80, faults: [[0x80, 0x01, 0x13, 0x28]], supported: 30, notRun: 20, vin: 'WVWZZZ1KZ8W123456' }, // from another car
@@ -176,7 +188,7 @@ export class Simulator {
   // Called on every request, so each reading is slightly different.
   // -----------------------------------------------------------------------------------
   state() {
-    if (this.car === 'drive') return this.#driving();
+    if (this.car === 'drive' || this.car === 'i20') return this.#driving();
     const t = (Date.now() - this.start) / 1000; // seconds since start
 
     // A slow wave between -1 and +1 (a full cycle takes ~19 s). Added to a few values
@@ -232,6 +244,32 @@ export class Simulator {
   }
 
   // -----------------------------------------------------------------------------------
+  // The i20's answers to brand-specific questions (UDS 22), or null if this module doesn't
+  // know the question. The reverse of the formulas in data/brands/hyundai/models/i20.json:
+  // `at` puts bytes at their position after the 3 bytes that repeat the question. Lengths
+  // and positions are those of a real 2021 i20; the values are made up.
+  // The front right tyre is low, so there is something to find.
+  // -----------------------------------------------------------------------------------
+  #i20Reply(header, cmd) {
+    const s = this.state();
+    const t = (Date.now() - this.start) / 1000;
+    const reply = (length, at) => {
+      const data = Array(length - 3).fill(0);
+      for (const [i, bytes] of Object.entries(at)) bytes.forEach((b, n) => { data[Number(i) + n] = b; });
+      return canReply([0x62, parseInt(cmd.slice(2, 4), 16), parseInt(cmd.slice(4, 6), 16), ...data]);
+    };
+    const tyre = (psi) => [Math.round(psi * 5), 0x46, 0x01];       // pressure, temperature, "received"
+    const km = Math.round(this.odometerKm);
+    const wheel = Math.round(s.speed);
+    return {
+      '7E022E001': () => reply(0x5f, { 4: [Math.round(s.voltage / 0.0681176)], 34: [Math.round((Math.min(96, 45 + t * 0.3) + 48) / 0.75)] }),
+      '7C622B002': () => reply(0x0f, { 4: [Math.round(s.fuel * 0.8)], 6: [km >> 16, (km >> 8) & 0xff, km & 0xff] }),
+      '7A022C00B': () => reply(0x24, { 4: tyre(33.6), 9: tyre(26.4), 14: tyre(32.8), 19: tyre(33) }),
+      '7D1220104': () => reply(0x2c, { 6: [wheel], 11: [wheel, wheel, wheel, wheel] }),
+    }[header + cmd]?.() ?? null;
+  }
+
+  // -----------------------------------------------------------------------------------
   // Handle one command and return the reply text, exactly like an ELM327 would
   // (minus the trailing ">" prompt, which the transport adds in step 3).
   //
@@ -281,6 +319,12 @@ export class Simulator {
       if (!mod) return this.#udsCodes(this.header) === undefined ? 'NO DATA' : '7F 18 11';
       if (!(mod.formats ?? ['02', '00']).includes(cmd.slice(2, 4))) return '7F 18 12';
       return canReply([0x58, mod.faults.length, ...mod.faults.flat()]);
+    }
+
+    // ---- Brand-specific data (UDS 22), only on the i20 --------------------------------
+    if (this.car === 'i20' && cmd.startsWith('22')) {
+      const reply = this.#i20Reply(this.header, cmd);
+      if (reply) return reply;
     }
 
     // ---- VIN stored in a module: UDS 22 F190, or KWP2000 1A 90 -------------------------

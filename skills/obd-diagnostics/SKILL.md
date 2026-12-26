@@ -70,6 +70,15 @@ Diesels differ (no throttle vacuum, different trims); say when a rule doesn't ap
 - Many modules store no VIN (`no_vin_stored`): that is normal, not a finding.
 - Never suggest writing or changing a VIN in a module (blocked by the server, and illegal in many countries when it hides a part's origin).
 
+## Brand sensors (`read_brand_sensors`)
+
+- Sensors of one brand and model, beyond the standard ones: tyre pressures, wheel speeds, the mileage in the instrument cluster, oil temperature, battery voltage. Use it when the user asks for one of these, or for everything the car reports. It needs the make, model and year.
+- `available: false`: follow `reason`. Don't guess the model to get values.
+- `tested: false`: say that the values weren't tested on this model year, and suggest comparing one with the car's own display.
+- Tyre pressure: usually 2.2 to 2.5 bar cold; the right value is on the sticker in the door frame. One tyre clearly lower than the others (about 0.3 bar or more) should be inflated soon and checked for a leak. No value usually means that the wheel sensors are asleep until the car has driven a few minutes.
+- Wheel speeds: nearly equal when driving straight. One that stays at 0 while driving points to its sensor, cable or tone ring, a common cause of an ABS light.
+- The mileage comes from the instrument cluster, so it matches the dashboard by design: it is not proof against tampering. Compare it with the engine computer's `odometer`.
+
 ## Readiness monitors
 
 `read_readiness` returns `mil_on`, `dtc_count` and the monitors with `complete: true/false`. Everything incomplete means codes were cleared or the battery was disconnected recently: harmless after a repair, a red flag on a used car you're buying. Most emissions inspections allow at most one incomplete monitor (2001+ cars).

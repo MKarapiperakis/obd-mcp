@@ -136,6 +136,7 @@ export const HELP = {
     reread: ['Read again', 'Reads the fault codes and self-tests now. They are also read every 30 seconds. This never clears codes.'],
     readat: ['Last read', 'When the page last read the fault codes and self-tests from the car.'],
     tests: ['Emissions self-tests', 'Checks the car runs by itself while you drive. They start again after codes are cleared or the battery is disconnected. Many inspections accept at most one unfinished test. On a used car, all of them unfinished means the codes were cleared recently.'],
+    brand: ['Your model\'s own sensors', 'Sensors that not every car has. Which ones there are, and how to read them, differs per model, so this appears only for models we have data for. They are read about every 10 seconds.'],
     history: ['History', 'The readings since this page was opened, up to 10 minutes. Move the mouse over a chart, or tap it, to see the values at that moment in all charts.'],
     window: ['Time span', 'How far back the charts and the table go.'],
     pause: ['Pause', 'Stops the charts and the table so you can look at them calmly. The gauges stay live and nothing is lost: press Resume to catch up.'],

@@ -27,6 +27,7 @@ import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { loadBrandData } from '../src/brand-data.js';
 
 // import.meta.dirname = the folder this script is in (scripts/). The project root is one up.
 const root = path.resolve(import.meta.dirname, '..');
@@ -115,6 +116,18 @@ const embeddedUnicodeData = {
   },
 };
 
+// The brand sensors are files in data/brands, and the executable has no such folder: put
+// their contents in the bundle instead.
+const embeddedBrandData = {
+  name: 'embedded-brand-data',
+  setup(b) {
+    b.onLoad({ filter: /[\\/]src[\\/]brand-data\.js$/ }, () => ({
+      loader: 'js',
+      contents: `export const BRAND_DATA = ${JSON.stringify(loadBrandData(path.join(root, 'data/brands')))};`,
+    }));
+  },
+};
+
 const bundle = path.join(dist, 'bundle.cjs');
 await build({
   entryPoints: [path.join(root, 'src/index.js')], // start here and follow every import
@@ -123,7 +136,7 @@ await build({
   format: 'cjs',
   target: 'node20',
   outfile: bundle,
-  plugins: [seaBindingLoader, embeddedUnicodeData],
+  plugins: [seaBindingLoader, embeddedUnicodeData, embeddedBrandData],
   logLevel: 'warning',                            // only print problems
 });
 

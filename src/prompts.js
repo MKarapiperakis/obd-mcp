@@ -89,7 +89,7 @@ ${RULES}`,
     text: (a) => `Show me every sensor my car reports.
 
 1. ${CONNECT(a)}
-2. Call read_all_sensors.
+2. Call read_all_sensors. If the make and model are known, also call read_brand_sensors; if it isn't available for this car, just go on.
 3. Show one table with a row per reading the car reported, grouped as engine, air and fuel, temperatures, electrical, then distance and time counters. Columns: Sensor (plain-language name, e.g. "Coolant temperature" for coolant_temp), Value (with unit), Explanation (one short sentence: what it measures and whether this value looks normal for the current state, e.g. engine off, idling or driving).
 4. Below the table, list in one line the sensors this car doesn't support.
 5. End with anything that looks abnormal, if any. Don't diagnose further unless I ask.
@@ -104,7 +104,7 @@ ${RULES}`,
     text: (a) => `Open the live dashboard for my car.
 
 1. ${CONNECT(a)}
-2. Call open_dashboard. Only if I ask for it on my phone, pass phone_access: true and tell me to scan the QR code on the page.
+2. If we are connected to the simulator sim:i20, call set_vehicle with Hyundai, i20, 2021, so its brand sensors appear. Call open_dashboard. Only if I ask for it on my phone, pass phone_access: true and tell me to scan the QR code on the page.
 3. Give me the link and one line on what the page shows. Don't read the sensors yourself unless I ask: the page does it.
 4. If I am going to drive, remind me that a passenger should watch the page, not me.
 

@@ -20,6 +20,11 @@
 // =====================================================================================
 
 import { decodeDtcBytes } from './pids.js';
+import { BRAND_DATA } from './brand-data.js';
+
+// Hyundai's addresses and VIN prefixes are in data/brands/hyundai/brand.json, shared with
+// the brand sensors (brand-sensors.js). Kia uses the same addresses.
+const HYUNDAI = BRAND_DATA.brands.hyundai ?? { wmi: [], modules: [] };
 
 // The standard OBD addresses. Every CAN car has the engine at 7E0; 7E1 is usually the
 // gearbox; the others are used by some cars (hybrid system, a second engine ECU...).
@@ -68,14 +73,8 @@ export const MAKE_PROFILES = [
     id: 'hyundai_kia',
     label: 'Hyundai / Kia',
     makes: /\b(hyundai|kia|genesis)\b/i,
-    wmi: ['KMH', 'KM8', 'KMF', 'KNA', 'KNC', 'KND', 'KNE', '5NP', '5NM', '5XY', 'TMA', 'U5Y', 'U6Y'],
-    modules: [
-      { tx: '7D1', rx: '7D9', name: 'ABS / ESC (brakes, stability control)' },
-      { tx: '7D2', rx: '7DA', name: 'Airbag' },
-      { tx: '7D4', rx: '7DC', name: 'Power steering' },
-      { tx: '7C6', rx: '7CE', name: 'Instrument cluster' },
-      { tx: '7A0', rx: '7A8', name: 'Body control module' },
-    ],
+    wmi: [...HYUNDAI.wmi, 'KNA', 'KNC', 'KND', 'KNE', '5XY', 'U5Y', 'U6Y'],
+    modules: HYUNDAI.modules,
   },
   {
     id: 'toyota',

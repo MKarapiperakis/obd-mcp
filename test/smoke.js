@@ -85,7 +85,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- 1. The server lists all its tools ----------------------------------------------
 const { tools } = await client.listTools();
 console.log('tools:', tools.map((t) => t.name).join(', '));
-check(tools.length === 20, `expected 20 tools, got ${tools.length}`);
+check(tools.length === 21, `expected 21 tools, got ${tools.length}`);
 
 // ...and its ready-made workflows (prompts.js). Fetch one to check it builds a message
 // that includes the argument we pass.
@@ -167,6 +167,10 @@ check(vins?.car_vin?.vin === 'WVWZZZ1KZ6W000001' && vinStatus['7E0/7E8'] === 'ma
   && vinStatus['714/77E'] === 'blank' && vins?.summary?.different === 1 && vins?.no_vin_stored?.some((m) => m.address === '7E1/7E9'),
   'read_module_vins compares each module\'s VIN with the car\'s');
 
+// Brand sensors: the car here is a VW Golf, which has none. Not an error.
+const noBrand = await call('read_brand_sensors');
+check(noBrand?.available === false && /Hyundai i20/.test(noBrand?.reason ?? ''), 'read_brand_sensors says which cars are supported');
+
 // The same tools on an older car (sim:kia) whose modules only speak KWP2000.
 await call('connect', { target: 'sim:kia' });
 await call('set_vehicle', { make: 'Kia', model: 'Ceed', year: '2013' });
@@ -179,6 +183,14 @@ check(kiaSum?.modules?.find((m) => m.address === '7D2/7DA')?.fault_codes === 1, 
 const kiaVins = await call('read_module_vins');
 check(kiaVins?.summary?.matches >= 4 && kiaVins?.summary?.different === 0 && kiaVins.modules.every((m) => m.protocol === 'KWP2000'),
   'read_module_vins reads KWP2000 modules on the Kia');
+// A 2021 Hyundai i20: brand sensors, and what it says when the car doesn't match.
+await call('connect', { target: 'sim:i20' });
+const mismatch = await call('read_brand_sensors'); // still set to the Kia Ceed
+check(mismatch?.available === false && !!mismatch?.reason, 'read_brand_sensors reads nothing for a car it has no file for');
+await call('set_vehicle', { make: 'Hyundai', model: 'i20', year: '2021' });
+const i20 = await call('read_brand_sensors');
+check(i20?.tested === true && i20?.readings?.odometer?.value === 98450 && i20?.readings?.tyre_pressure_front_right?.value === 1.82
+  && Object.keys(i20?.readings ?? {}).length === 11 && /CC BY-SA/.test(i20?.source ?? ''), 'read_brand_sensors reads the i20');
 await call('connect', { target: 'sim' });
 await call('set_vehicle', { make: 'Volkswagen', model: 'Golf', year: '2015', engine: '1.4 TSI', fuel: 'petrol' });
 const afterModules = await call('read_live_data', { sensors: ['rpm'] });

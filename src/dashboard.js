@@ -28,6 +28,7 @@ import { spawn } from 'node:child_process';
 import { PIDS, PID_BY_NAME } from './pids.js';
 import { DASHBOARD_HTML } from './dashboard-page.js';
 import { lanAddresses, qrImage } from './phone.js';
+import { findCar, questionsFor, askQuestion, testedNote } from './brand-sensors.js';
 
 // Sensors are read one by one (50-200 ms each on a real adapter), so they can't all be
 // fresh. The fast ones are read in every round; of the slow ones, two per round.
@@ -47,15 +48,23 @@ const RETRY_UNSUPPORTED_MS = 30 * 1000;
 const RETRY_WORKED_BEFORE_MS = 5 * 1000;
 const SILENT_ROUNDS = 2;              // rounds without any reading before the page says so
 
+// The brand's own sensors. Asking another ECU keeps the adapter busy for a moment, so they
+// are read one question at a time, each about every 10 seconds. One that never answers is
+// tried less often.
+const BRAND_EVERY_MS = 10 * 1000;
+const BRAND_RETRY_MS = 60 * 1000;
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const newToken = () => crypto.randomBytes(24).toString('hex');
 
 export class Dashboard {
   // elm: the shared driver. getContext(): { vehicle, logging }, shown in the page header.
+  // getVehicle(): the car the user described, to find its brand sensors.
   // addresses is only replaced in tests, which must not open anything to the network.
-  constructor({ elm, getContext = () => ({}), addresses = lanAddresses }) {
+  constructor({ elm, getContext = () => ({}), getVehicle = () => null, addresses = lanAddresses }) {
     this.elm = elm;
+    this.getVehicle = getVehicle;
     this.addresses = addresses;
     this.getContext = getContext;
     this.token = newToken();
@@ -200,7 +209,7 @@ export class Dashboard {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
     this.#checkSession();
     const units = Object.fromEntries([...FAST, ...SLOW].map((n) => [n, PIDS[PID_BY_NAME[n]].unit]));
-    this.#write(res, 'init', { now: Date.now(), units, history: this.history, codes: this.codes, status: this.#status(), on_phone: phone,
+    this.#write(res, 'init', { now: Date.now(), units, history: this.history, codes: this.codes, brand: this.#brandState(), status: this.#status(), on_phone: phone,
       ...(!phone && { phone: this.#phoneState() }) });
     this.clients.add(res);
     if (phone) this.#sendPhone(); // the number of phones changed
@@ -223,6 +232,11 @@ export class Dashboard {
     this.silentRounds = 0;
     this.nextSlow = 0;
     this.problem = null;        // why there are no readings, in words for the user
+    this.vin = undefined;       // read when first needed; null = the car doesn't tell
+    this.brandCar = null;       // the model's sensors (brand-sensors.js), or null
+    this.brandFor = null;       // the described car that brandCar was looked up for
+    this.brandAsk = [];         // its questions: { question, due, misses, worked }
+    this.brandValues = {};      // sensor -> { value, t } or { value: null, note }
   }
 
   // A new connection may be another car: start from zero. The driver makes a new `info`
@@ -322,10 +336,61 @@ export class Dashboard {
       this.retryAt.clear();
     }
 
+    if (!error) await this.#readBrand(session);
+    if (this.elm.info !== session) return;
+
     if (!error && Date.now() >= this.codesDue) {
       this.codesDue = Date.now() + CODES_EVERY_MS;
       await this.#readCodes(session);
     }
+  }
+
+  // ---- The brand's own sensors --------------------------------------------------------
+
+  // At most one question per round, so the gauges keep moving.
+  async #readBrand(session) {
+    const vehicle = this.getVehicle();
+    const key = JSON.stringify(vehicle);
+    if (key !== this.brandFor) { // the user told Claude which car it is, or changed it
+      let { car } = findCar(vehicle);
+      if (car || vehicle) {
+        if (this.vin === undefined) this.vin = await this.elm.readVin().catch(() => null);
+        if (this.elm.info !== session) return;
+        ({ car } = findCar(vehicle, this.vin));
+      }
+      this.brandFor = key;
+      this.brandCar = car;
+      this.brandValues = {};
+      this.brandAsk = car ? questionsFor(car).map((question, i) => ({ question, due: Date.now() + i * 500, misses: 0, worked: false })) : [];
+      this.#broadcast('brand', this.#brandState());
+    }
+
+    const next = this.brandAsk.filter((a) => a.due <= Date.now()).sort((a, b) => a.due - b.due)[0];
+    if (!next) return;
+    let result;
+    try { result = await askQuestion(this.elm, next.question, this.brandCar.info); } catch (e) {
+      // Not a car this works on (no CAN bus), or the connection dropped.
+      result = Object.fromEntries(next.question.sensors.map((s) => [s.name, { value: null, note: e.message }]));
+    }
+    if (this.elm.info !== session) return;
+    const t = Date.now();
+    for (const [name, r] of Object.entries(result)) {
+      if (r.value !== null) this.brandValues[name] = { value: r.value, t };
+      else if (this.brandValues[name]?.value == null) this.brandValues[name] = r; // else keep the last value: the page shows its age
+    }
+    const answered = Object.values(result).some((r) => r.value !== null);
+    next.worked ||= answered;
+    next.misses = answered ? 0 : next.misses + 1;
+    next.due = t + (next.misses >= MISSES && !next.worked ? BRAND_RETRY_MS : BRAND_EVERY_MS);
+    this.#broadcast('brand', this.#brandState());
+  }
+
+  // What the page shows: { title, tested, note, sensors: [{ name, label, unit, ..., value, t, note }] }.
+  #brandState() {
+    if (!this.brandCar) return null;
+    const { title, info, sensors } = this.brandCar;
+    const names = [...new Set(sensors.map((s) => s.name))];
+    return { title, ...testedNote(this.brandCar), sensors: names.map((name) => ({ name, ...info[name], note: null, ...this.brandValues[name] })) };
   }
 
   async #readCodes(session) {

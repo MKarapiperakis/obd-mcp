@@ -55,7 +55,7 @@ header .grow { flex: 1; min-width: 200px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; min-width: 0; }
 .grid { display: grid; gap: 12px; margin-bottom: 12px; }
 #gauges { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
-#tiles { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+#tiles, #brandTiles { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 #charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 370px), 1fr)); }
 .gauge { text-align: center; }
 .gauge svg { display: block; width: 100%; max-width: 210px; margin: 6px auto 0; }
@@ -145,6 +145,13 @@ h2[data-help] span, td[data-help] span, th[data-help] span { text-decoration: un
 
   <section class="grid" id="gauges" aria-label="Gauges"></section>
   <section class="grid" id="tiles" aria-label="Other readings"></section>
+
+  <section id="brand" aria-label="Brand sensors" hidden>
+    <div class="bar"><h2 data-help="ui:brand"><span id="brandTitle"></span></h2></div>
+    <p class="state" id="brandNote" style="margin:0 0 10px"><span class="dot warning"></span><span id="brandNoteText"></span></p>
+    <div class="grid" id="brandTiles"></div>
+    <p class="muted" style="margin:0 0 16px;font-size:12px">Sensor definitions adapted from the <a href="https://github.com/OBDb" target="_blank" rel="noopener noreferrer">OBDb</a>, by OBDb contributors, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a></p>
+  </section>
 
   <section class="codes" aria-label="Fault codes">
     <div class="card">
@@ -335,6 +342,36 @@ function drawWidgets() {
   });
 }
 
+// ---- The brand's own sensors ------------------------------------------------------------
+// They come with their label, unit and texts, so a new model needs no change here.
+var brand = null, brandCards = {}, brandTitle = null;
+var BRAND_MAX_AGE = 30000; // each is read about every 10 seconds
+function brandSensor(name) { return brand && brand.sensors.filter(function (s) { return s.name === name; })[0]; }
+function brandText(s) { return s.value == null ? '–' : s.value.toLocaleString('en-US', { minimumFractionDigits: s.decimals, maximumFractionDigits: s.decimals }); }
+function brandOld(s) { return !online || !status.connected || Date.now() + clockSkew - s.t > BRAND_MAX_AGE; }
+function drawBrand() {
+  $('brand').hidden = !brand;
+  if (!brand) { brandTitle = null; return; }
+  // The cards are made once per car and then only updated, so a tooltip can stay open.
+  var key = brand.title + brand.sensors.map(function (s) { return s.name; }).join();
+  if (key !== brandTitle) {
+    brandTitle = key; brandCards = {}; $('brandTiles').textContent = ''; $('brandTitle').textContent = brand.title;
+    brand.sensors.forEach(function (s) {
+      var card = help(el('div', 'card tile'), 'brand:' + s.name);
+      card.appendChild(el('div', 'label', s.label));
+      brandCards[s.name] = { card: card, value: card.appendChild(el('div', 'value')), note: card.appendChild(el('div', 'note')) };
+      $('brandTiles').appendChild(card);
+    });
+  }
+  $('brandNote').hidden = brand.tested; $('brandNoteText').textContent = brand.note;
+  brand.sensors.forEach(function (s) {
+    var c = brandCards[s.name], old = s.value != null && brandOld(s);
+    c.value.textContent = brandText(s) + ' '; c.value.appendChild(el('small', null, s.unit));
+    c.note.textContent = old ? 'Last read ' + clock(s.t) : s.value == null ? (s.note ? 'No value' : 'Reading…') : '';
+    c.card.classList.toggle('off', old || s.value == null);
+  });
+}
+
 // ---- Charts ---------------------------------------------------------------------------
 var M = { left: 44, right: 10, top: 8, bottom: 20 };
 var colors = ['var(--s1)', 'var(--s2)'];
@@ -508,6 +545,12 @@ function codeHelp(code) {
 function helpFor(key) {
   var p = key.split(':'), kind = p[0], name = p[1];
   if (kind === 'ui') return { title: HELP.ui[name][0], text: HELP.ui[name][1] };
+  if (kind === 'brand') {
+    var s = brandSensor(name);
+    if (!s) return { title: '', text: '' };
+    return { title: s.label, text: s.text, normal: s.normal, now: ['', s.value == null ? (s.note ? 'No value: ' + s.note + '.' : 'Not read yet.')
+      : (brandOld(s) ? 'No live reading. The last one was ' : '') + brandText(s) + ' ' + s.unit + ' (read at ' + clock(s.t) + ').'] };
+  }
   if (kind === 'code') return { title: 'Fault code ' + name, text: codeHelp(name), normal: 'No stored codes.', now: ['warning', 'Stored in the car. Type /obd:check-engine in Claude to find the cause.'] };
   if (kind === 'monitor') return { title: pretty(name) + ' test', text: HELP.monitors[name] || 'One of the checks the car runs by itself.',
     now: p[2] === 'done' ? ['good', 'Finished since the codes were last cleared.'] : ['warning', 'Not finished yet. This is not a fault: it needs more driving, often a mix of town and motorway.'] };
@@ -582,13 +625,14 @@ var dirty = true;
 function add(s) {
   for (var n in s.v) if (data[n]) data[n].push([s.t, s.v[n]]);
 }
-function clear() { for (var n in data) data[n] = []; lastSample = 0; frozenAt = null; showPause(); drawCodes(null); dirty = true; }
+function clear() { for (var n in data) data[n] = []; brand = null; lastSample = 0; frozenAt = null; showPause(); drawCodes(null); dirty = true; }
 var token = new URLSearchParams(location.search).get('token');
 var events = new EventSource('/events?token=' + encodeURIComponent(token));
 function on(name, fn) { events.addEventListener(name, function (e) { fn(JSON.parse(e.data)); dirty = true; }); }
-on('init', function (d) { online = true; clear(); units = d.units; clockSkew = d.now - Date.now(); status = d.status; d.history.forEach(add); drawCodes(d.codes); onPhone = d.on_phone; $('phoneBtn').hidden = onPhone; if (d.phone) drawPhone(d.phone); });
+on('init', function (d) { online = true; clear(); units = d.units; clockSkew = d.now - Date.now(); status = d.status; d.history.forEach(add); drawCodes(d.codes); brand = d.brand; onPhone = d.on_phone; $('phoneBtn').hidden = onPhone; if (d.phone) drawPhone(d.phone); });
 on('phone', drawPhone);
 on('reset', clear);
+on('brand', function (d) { brand = d; });
 on('status', function (d) { status = d; });
 on('sample', function (s) {
   lastSample = Date.now(); clockSkew = s.t - lastSample; add(s);
@@ -642,7 +686,7 @@ $('tableBtn').onclick = function () {
 };
 window.addEventListener('resize', function () { drawCharts(); });
 function draw() {
-  drawStatus(); drawWidgets();
+  drawStatus(); drawWidgets(); drawBrand();
   if ($('tableCard').hidden) drawCharts(); else drawTable();
   focusable(); drawHelp();
 }

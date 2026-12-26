@@ -29,7 +29,8 @@ elm.readPid = (n) => { reads++; return readPid(n); };
 // Phone access is tested on 127.0.0.1, so that running the tests never opens anything to
 // the network (and never makes the firewall ask).
 let networks = [{ address: '127.0.0.1', name: 'Test' }];
-const dash = new Dashboard({ elm, addresses: async () => networks, getContext: () => ({ vehicle: 'Test car', logging: false }) });
+let vehicle = null; // the car the user described
+const dash = new Dashboard({ elm, getVehicle: () => vehicle, addresses: async () => networks, getContext: () => ({ vehicle: 'Test car', logging: false }) });
 const url = new URL(await dash.start());
 const at = (path, token = dash.token) => `${url.origin}${path}?token=${token}`;
 
@@ -116,6 +117,26 @@ await elm.connect('sim');
 check(await until(() => page.of('reset').length > resets), 'a new connection starts from zero');
 const n = page.of('sample').length;
 check(await until(() => page.of('sample').length > n), 'and readings continue');
+
+// ---- The brand's own sensors ------------------------------------------------------------
+const brand = () => page.of('brand').at(-1);
+await elm.connect('sim:i20');
+await until(() => page.of('sample').length > n + 3);
+check(!brand(), 'no brand sensors while the model is not known');
+vehicle = { make: 'Hyundai', model: 'i20', year: '2021' };
+check(await until(() => brand()?.sensors.every((s) => s.value != null)), `they appear once the user has told which car it is (${brand()?.sensors.filter((s) => s.value != null).length} of ${brand()?.sensors.length})`);
+check(brand()?.title === 'Hyundai i20' && brand().tested && brand().sensors.length === 11 && brand().sensors.every((s) => s.label && s.unit && s.text && s.normal), 'with label, unit and tooltip texts');
+const late = await subscribe();
+check(await until(() => late.of('init').length) && late.of('init')[0].brand?.sensors.length === 11, 'a reloaded page has them at once');
+late.close();
+vehicle = { make: 'Hyundai', model: 'i20', year: '2016' };
+check(await until(() => brand()?.tested === false), 'another model year is marked as not tested');
+vehicle = { make: 'Volkswagen', model: 'Golf' };
+check(await until(() => brand() === null), 'they disappear for a car without a data file');
+const m = page.of('sample').length;
+check(await until(() => page.of('sample').length > m + 2), 'the standard readings go on');
+vehicle = null;
+
 await elm.disconnect();
 check(await until(() => page.of('status').at(-1)?.connected === false), 'a disconnect is shown');
 

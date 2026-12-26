@@ -40,6 +40,7 @@ import { PIDS, DEFAULT_SNAPSHOT } from './pids.js';
 import { registerPrompts } from './prompts.js';
 import { SAFETY_INSTRUCTIONS } from './safety.js';
 import { findMakeProfile, modulesFor, compareVin } from './modules.js';
+import { findCar, readBrandSensors, testedNote, CREDIT } from './brand-sensors.js';
 import { writeReportPdf, DEFAULT_LABELS } from './report.js';
 import { Dashboard, openInBrowser } from './dashboard.js';
 
@@ -168,6 +169,7 @@ server.registerTool('list_adapters', {
     simulator: 'sim',
     simulator_older_car: 'sim:kia (a 2013 Kia whose modules speak KWP2000)',
     simulator_driving: 'sim:drive (the car on the road instead of idling, for the live dashboard)',
+    simulator_i20: 'sim:i20 (a 2021 Hyundai i20 being driven, with brand sensors such as tyre pressures: call set_vehicle with that car)',
     wifi_elm327: 'tcp://192.168.0.10:35000',
     windows_bluetooth: 'COMx (the outgoing port of the paired adapter)',
     linux_bluetooth: '/dev/rfcomm0 (bind with: sudo rfcomm bind 0 <MAC>)',
@@ -178,7 +180,7 @@ server.registerTool('list_adapters', {
 // .describe() = extra help text Claude sees for that argument.
 // If Claude sends the wrong type, the SDK rejects the call before our handler runs.
 server.registerTool('connect', {
-  description: 'Connect to the OBD-II adapter. target is "sim" for the simulator ("sim:kia" for an older car whose modules speak KWP2000, "sim:drive" for a car being driven), "tcp://host:port" for WiFi adapters, or a serial path like COM5 or /dev/rfcomm0. The car ignition should be ON.',
+  description: 'Connect to the OBD-II adapter. target is "sim" for the simulator ("sim:kia" for an older car whose modules speak KWP2000, "sim:drive" for a car being driven, "sim:i20" for a 2021 Hyundai i20 with brand sensors), "tcp://host:port" for WiFi adapters, or a serial path like COM5 or /dev/rfcomm0. The car ignition should be ON.',
   inputSchema: {
     target: z.string(),
     baud_rate: z.number().int().optional().describe('Serial only. Most ELM327 clones use 38400; some use 9600 or 115200.'),
@@ -246,6 +248,26 @@ server.registerTool('read_all_sensors', {
   }
   return json({ at: new Date().toISOString(), readings, not_supported });
 }, 'read_all_sensors'));
+
+// Sensors that only this brand or model has (brand-sensors.js). Not having any for this car
+// is a normal answer, not an error: `reason` tells Claude what to say or ask.
+server.registerTool('read_brand_sensors', {
+  description: 'Read the sensors that are specific to the car\'s brand and model, beyond the standard ones: tyre pressures, wheel speeds, the mileage stored in the instrument cluster, engine oil temperature, battery voltage. Needs the make, model and year (set_vehicle): ask the user once if they are missing. Only some models are supported so far; the answer says which. Tell the user when the values were not tested on their model year. Read-only.',
+}, guard(async () => {
+  if (!elm.connected) throw new Error('Not connected.');
+  const vin = await elm.readVin().catch(() => null);
+  const { car, reason } = findCar(vehicle, vin);
+  if (!car) return json({ available: false, reason });
+  const results = await readBrandSensors(elm, car);
+  const readings = {};
+  const no_value = [];
+  for (const [name, r] of Object.entries(results)) {
+    const { label, unit } = car.info[name];
+    if (r.value === null) no_value.push({ sensor: label, reason: r.note });
+    else readings[name] = { sensor: label, value: r.value, unit };
+  }
+  return json({ at: new Date().toISOString(), available: true, car: { model: car.title, year: car.year }, ...testedNote(car), readings, no_value, source: CREDIT });
+}, 'read_brand_sensors'));
 
 // The description tells Claude to explain the codes. The server only returns "P0171";
 // the meaning comes from Claude's own knowledge.
@@ -649,6 +671,7 @@ server.registerTool('save_report', {
 const dashboard = new Dashboard({
   elm,
   getContext: () => ({ vehicle: vehicleLine(), logging: !!logger }),
+  getVehicle: () => vehicle,
 });
 
 server.registerTool('open_dashboard', {

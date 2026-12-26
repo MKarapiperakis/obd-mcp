@@ -159,6 +159,7 @@ export async function listSerialPorts() {
 //   "sim"                       -> simulator (a VW whose modules speak UDS)
 //   "sim:kia"                   -> simulator playing a 2013 Kia (modules speak KWP2000)
 //   "sim:drive"                 -> simulator playing the VW on the road (for the dashboard)
+//   "sim:i20"                   -> simulator playing a 2021 Hyundai i20 on the road (brand sensors)
 //   "tcp://192.168.0.10:35000"  -> WiFi (port defaults to 35000 if left out)
 //   anything else               -> serial port path ("COM5", "/dev/rfcomm0")
 // -------------------------------------------------------------------------------------
@@ -166,6 +167,7 @@ export async function openTransport(target, baudRate = 38400) {
   if (target === 'sim') return SimTransport.open('vw');
   if (target === 'sim:kia') return SimTransport.open('kia');
   if (target === 'sim:drive') return SimTransport.open('drive');
+  if (target === 'sim:i20') return SimTransport.open('i20');
 
   if (target.startsWith('tcp://')) {
     // "tcp://192.168.0.10:35000" -> remove "tcp://" -> split at ":" -> ["192.168.0.10", "35000"]
