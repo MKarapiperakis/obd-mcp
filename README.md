@@ -121,6 +121,8 @@ Common diagnostic tasks, each a fixed sequence of readings plus what "normal" lo
 | `/obd:mileage-check [dashboard km]` | `mileage_check` | Every distance and engine-time counter the car reports (ECU odometer, engine hours, counters since codes were cleared) in one table, each source explained, checked against the dashboard odometer for signs of a rollback |
 | `/obd:emissions-ready [country]` | `emissions_ready` | Would it pass an OBD/emissions inspection now, and how to get the monitors ready |
 | `/obd:export-report [file name / focus]` | `export_report` | Saves the conversation as a PDF report: every question you asked with the answer, a findings table with OK / watch / problem, actions taken, next steps, plus an appendix with the raw readings of the session. Default folder `~/obd-mcp-reports` |
+| `/obd:car-remember [what happened]` | `car_remember` | Saves a fault, its readings and the repair in the car's [history](#car-history-optional), after showing you the text. Needs Meko |
+| `/obd:car-history [nickname or symptom]` | `car_history` | Has this happened before, and what fixed it? Also deletes events: `/obd:car-history forget ...`. Needs Meko |
 
 Text after a command is passed along, so `/obd:check-engine rough idle when cold` combines the workflow with your own description.
 
@@ -163,8 +165,8 @@ Installing the `obd` plugin adds all of the following at once. Each part also ha
 | Part | Name | How you use it | File |
 |---|---|---|---|
 | MCP server | `obd` | Started automatically; gives Claude the [21 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
-| Commands (16) | `/obd:check-engine`, `/obd:health-check`, `/obd:all-sensors`, `/obd:dashboard`, `/obd:module-codes`, `/obd:module-summary`, `/obd:module-vins`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:export-report` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
-| MCP prompts (16) | `check_engine`, `health_check`, `all_sensors`, `dashboard`, `module_codes`, `module_summary`, `module_vins`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `export_report` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
+| Commands (18) | `/obd:check-engine`, `/obd:health-check`, `/obd:all-sensors`, `/obd:dashboard`, `/obd:module-codes`, `/obd:module-summary`, `/obd:module-vins`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:export-report`, `/obd:car-remember`, `/obd:car-history` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
+| MCP prompts (18) | `check_engine`, `health_check`, `all_sensors`, `dashboard`, `module_codes`, `module_summary`, `module_vins`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `export_report`, `car_remember`, `car_history` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
 | Skill | `obd-diagnostics` | Loaded automatically when you ask about your car in your own words | `skills/obd-diagnostics/SKILL.md` |
 | Agent | `mechanic` | Ask for it by name, or Claude hands it a complex case. Listed under `/agents` | `agents/mechanic.md` |
 | Settings | Adapter (`target`), Car (`vehicle`, optional) | Asked at install; change with `claude plugin configure obd`. Passed to the server as `OBD_TARGET` and `OBD_VEHICLE` | `.claude-plugin/plugin.json` |
@@ -236,6 +238,37 @@ Tell Claude the make, model and year, then ask for example *"what are my tyre pr
 To add a model you add a file, no code: see [`data/brands/README.md`](data/brands/README.md).
 
 Vehicle signal definitions adapted from the [OBDb](https://github.com/OBDb), by OBDb contributors, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+## Car history (optional)
+
+Normally every chat starts from zero. With [Meko](https://mekodata.ai), a memory service for AI agents, Claude can remember what happened to your car: *"P0171 is back. In October, cleaning the air flow sensor fixed it."*
+
+`obd` reads the car, Meko keeps the history, and Claude uses both. They are separate MCP servers, so `obd` works as before without Meko.
+
+**Set it up**
+
+1. Create an account at [cloud.mekodata.ai](https://cloud.mekodata.ai/). There is a free plan with limits.
+2. Connect it to Claude Code, then restart Claude Code:
+
+   ```bash
+   claude mcp add --scope user --transport http meko https://mcp.mekodata.ai/mcp
+   ```
+
+3. Type `/mcp` and sign in to `meko`. If that fails, use **Connect** in the Meko portal, or an [API key](https://docs.mekodata.ai/use-meko/connect/connect-to-ai-agent/).
+
+**Use it**
+
+1. After a diagnosis or a repair: `/obd:car-remember cleaning the air flow sensor fixed it`. Give the car a nickname, such as "blue i20", check the text, and **answer yes**: until then nothing is saved.
+2. In any later chat: `/obd:car-history`.
+3. To delete: `/obd:car-history forget the event of October`, or `forget blue i20`.
+
+**What is stored, and where**
+
+- In **your Meko account, in their cloud**, in a datapack (a separate storage space) called `obd-car-history`. See their [privacy policy](https://trust.yugabyte.com/legal/meko-connector-and-skills-privacy-policy/).
+- One short text per event: nickname, date, codes, key readings, symptoms, likely cause, repair, whether the codes were cleared, and whether it worked.
+- Meko also needs an empty conversation record for each chat that uses the history. It holds only the title "obd car history".
+- These commands show you the exact text and save it only after you say yes. Claude is told to leave out the VIN, number plate, places, names and the chat itself, so check the text before you agree.
+- Meko is a general memory and also offers Claude tools to save chats. The rules above are for the `obd` commands, not for your other chats. Turn `meko` off in `/mcp` when you don't want it.
 
 ## npm scripts
 
