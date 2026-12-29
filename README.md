@@ -120,6 +120,8 @@ Common diagnostic tasks, each a fixed sequence of readings plus what "normal" lo
 | `/obd:used-car-check [context]` | `used_car_check` | VIN, codes, readiness, distance since codes were cleared and a quick mileage check: spots recently hidden faults |
 | `/obd:mileage-check [dashboard km]` | `mileage_check` | Every distance and engine-time counter the car reports (ECU odometer, engine hours, counters since codes were cleared) in one table, each source explained, checked against the dashboard odometer for signs of a rollback |
 | `/obd:emissions-ready [country]` | `emissions_ready` | Would it pass an OBD/emissions inspection now, and how to get the monitors ready |
+| `/obd:remember [what happened]` | `remember` | Saves a fault or repair in the car's [history](#car-history), after showing you the text |
+| `/obd:history [nickname, code or symptom]` | `history` | Has this happened before, and what fixed it? Also deletes events: `/obd:history delete golf` |
 | `/obd:export-report [file name / focus]` | `export_report` | Saves the conversation as a PDF report: every question you asked with the answer, a findings table with OK / watch / problem, actions taken, next steps, plus an appendix with the raw readings of the session. Default folder `~/obd-mcp-reports` |
 
 Text after a command is passed along, so `/obd:check-engine rough idle when cold` combines the workflow with your own description.
@@ -162,9 +164,9 @@ Installing the `obd` plugin adds all of the following at once. Each part also ha
 
 | Part | Name | How you use it | File |
 |---|---|---|---|
-| MCP server | `obd` | Started automatically; gives Claude the [21 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
-| Commands (16) | `/obd:check-engine`, `/obd:health-check`, `/obd:all-sensors`, `/obd:dashboard`, `/obd:module-codes`, `/obd:module-summary`, `/obd:module-vins`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:export-report` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
-| MCP prompts (16) | `check_engine`, `health_check`, `all_sensors`, `dashboard`, `module_codes`, `module_summary`, `module_vins`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `export_report` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
+| MCP server | `obd` | Started automatically; gives Claude the [24 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
+| Commands (18) | `/obd:check-engine`, `/obd:health-check`, `/obd:all-sensors`, `/obd:dashboard`, `/obd:module-codes`, `/obd:module-summary`, `/obd:module-vins`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:remember`, `/obd:history`, `/obd:export-report` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
+| MCP prompts (18) | `check_engine`, `health_check`, `all_sensors`, `dashboard`, `module_codes`, `module_summary`, `module_vins`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `remember`, `history`, `export_report` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
 | Skill | `obd-diagnostics` | Loaded automatically when you ask about your car in your own words | `skills/obd-diagnostics/SKILL.md` |
 | Agent | `mechanic` | Ask for it by name, or Claude hands it a complex case. Listed under `/agents` | `agents/mechanic.md` |
 | Settings | Adapter (`target`), Car (`vehicle`, optional) | Asked at install; change with `claude plugin configure obd`. Passed to the server as `OBD_TARGET` and `OBD_VEHICLE` | `.claude-plugin/plugin.json` |
@@ -180,6 +182,7 @@ The plugin has no hooks, output styles or other components: nothing runs unless 
 - how to read fault codes (P/C/B/U, generic vs manufacturer-specific, the common code families)
 - what readiness monitors mean, and why "all incomplete" is a red flag on a used car
 - how to check the mileage: compare the ECU's odometer and engine hours with the dashboard, and which counters can never exceed the total
+- how to use the car's history: as a hint, saved and deleted only after your yes
 - safety rules: never clear codes without your explicit confirmation, never use it while driving, and stop driving for brakes, steering, airbags, overheating or a flashing check-engine light
 
 Claude loads it on its own whenever you ask about a warning light, a code, a noise, a smell, poor fuel economy, an inspection, a used car or its mileage, even if you don't mention OBD. Free-text questions therefore follow the same method as the commands.
@@ -237,12 +240,29 @@ To add a model you add a file, no code: see [`data/brands/README.md`](data/brand
 
 Vehicle signal definitions adapted from the [OBDb](https://github.com/OBDb), by OBDb contributors, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
+## Car history
+
+Normally every chat starts from zero. If you save what happened to your car, a later chat can find it: *"P0171 is back. In October, cleaning the air flow sensor fixed it."*
+
+1. After a diagnosis or a repair, type `/obd:remember cleaning the air flow sensor fixed it`, or say yes when Claude offers to save it. The first time, Claude asks for a nickname for the car, such as "golf".
+2. Claude shows the exact text. It is saved only after you say yes.
+3. Next time the same fault code appears, Claude sees the old event together with the code and tells you. You can also ask: `/obd:history`, *"has this happened before?"* or *"it came back"*.
+
+There is nothing to set up, and no account. To try it without a car: *"connect to sim"*, then `/obd:check-engine`.
+
+- **Where it is.** In files on your computer, in `~/obd-mcp-history`, one small file per event. Claude Code and Claude Desktop on the same computer share it. It doesn't sync to other computers; to move it, copy the folder.
+- **What is saved.** Date, codes, mileage, key readings, symptoms, likely cause, repair, whether the codes were cleared, the car's model and nickname, and a status: open, fixed or came back.
+- **Private.** The VIN is not stored, only a code made from it that recognises the same car. That code isn't encryption: someone who already has your VIN could check whether it matches. Claude is told to leave out number plates, names and places. As with every reading, what Claude reads from the history becomes part of your chat with Claude.
+- **Cars don't mix.** Each car has its own history, and simulated cars are kept apart from real ones. A car that doesn't report its VIN is found by its nickname, so then you say which car it is. The same goes for the first save if the car isn't connected; Claude links the two once you confirm.
+- **A hint, not a diagnosis.** The same code can have another cause this time. Claude compares the old readings with today's.
+- **Deleting.** `/obd:history delete golf` deletes a car's events after you confirm. Nothing changes on the car. You can also delete the files yourself.
+
 ## npm scripts
 
 | Command | What it does |
 |---|---|
 | `npm start` | Run the MCP server on stdio (normally Claude starts it for you) |
-| `npm test` | Driver tests, brand sensor tests, dashboard tests, then an end-to-end test of every tool against the simulator |
+| `npm test` | Driver tests, brand sensor tests, car history tests, dashboard tests, then an end-to-end test of every tool against the simulator |
 | `npm run build:exe` | Build `dist/obd-mcp(.exe)` |
 | `npm run check:pids` | Check the byte-to-value formulas against hand-worked examples |
 | `npm run try:sim` | Talk to the simulator directly and see raw vs decoded replies |
@@ -260,6 +280,7 @@ Vehicle signal definitions adapted from the [OBDb](https://github.com/OBDb), by 
 | `OBD_BAUD` | `38400` | Serial speed. Try `9600` or `115200` if connecting times out |
 | `OBD_MCP_LOG_DIR` | `~/obd-mcp-logs` | Where drive logs (`.jsonl`) are saved |
 | `OBD_MCP_REPORT_DIR` | `~/obd-mcp-reports` | Where exported conversation reports (`.pdf`) are saved |
+| `OBD_MCP_HISTORY_DIR` | `~/obd-mcp-history` | Where the [car history](#car-history) is saved |
 | `OBD_MCP_PDF_FONT` / `OBD_MCP_PDF_FONT_BOLD` | a system font | A `.ttf` font for the PDF reports. By default Arial or Segoe UI (Windows), Arial (macOS), DejaVu / Liberation / Noto Sans (Linux) is embedded, so Greek and other non-Latin text prints correctly. Without any of them the report falls back to Helvetica, which only covers Western European letters |
 | `OBD_DASHBOARD_PORT` | any free port | Fixed port for the live dashboard |
 | `OBD_VEHICLE` | none | The car, in free text, e.g. `2015 VW Golf 1.4 TSI petrol`. Without it, Claude asks once (optional) |
@@ -275,7 +296,7 @@ Vehicle signal definitions adapted from the [OBDb](https://github.com/OBDb), by 
 | `read_all_sensors` | Every sensor the server knows, read once: the ones the car reports (value and unit) and a list of the ones it doesn't support |
 | `read_brand_sensors` | The sensors of this brand and model beyond the standard ones (UDS `22`): see [Brand sensors](#brand-sensors). Needs the make, model and year; says which models are supported and whether the year was tested |
 | `open_dashboard` | Start the live dashboard and open it in the browser. With `phone_access: true`, also make it reachable from a phone in the same network and show a QR code; `false` turns that off |
-| `read_fault_codes` | Stored trouble codes such as `P0171`. Claude explains what they mean |
+| `read_fault_codes` | Stored trouble codes such as `P0171`. Claude explains what they mean. If you saved events with the same codes, they are included (also in `read_module_codes`) |
 | `read_module_codes` | Fault codes from every control module the server knows for the car's make (UDS `19 02`, fault statuses only; older modules that refuse UDS are asked again in KWP2000, `18`): engine, gearbox, ABS, airbag, power steering, cluster, body. Make from `set_vehicle` or the VIN. CAN cars only. Module addresses: `src/modules.js` |
 | `read_module_summary` | Per module: number of fault codes (UDS `19 01`), number of faults it can detect and how many of its self-tests haven't run since its codes were cleared (`19 0A`). With `module`, also every code that module supports |
 | `read_module_vins` | The VIN each module stores (UDS `22 F190`, KWP2000 `1A 90`), compared with the car's own: matches, partial, blank or different |
@@ -285,6 +306,9 @@ Vehicle signal definitions adapted from the [OBDb](https://github.com/OBDb), by 
 | `start_logging` / `stop_logging` | Record a drive to a JSONL file and get min/max/average per sensor. Unknown sensor names are refused at the start |
 | `set_vehicle` | Remember the car (make, model, year, engine, fuel...) the user described. Shown by `get_status` and in reports |
 | `save_report` | Save a PDF report of the conversation. Claude fills in the summary, questions and answers, findings, actions and next steps; the server adds a header (date, car, VIN, adapter) and an appendix of every reading taken in the session. Only writes `.pdf` files in the report folder |
+| `save_event` | Save a fault or repair in the [car's history](#car-history), or update a saved one. Requires `confirm: true`, after showing you the text |
+| `read_history` | Past events of the connected car, or of a car by nickname. Works without an adapter |
+| `delete_history` | Delete events, or a car's whole history. Requires `confirm: true` |
 | `analyse_log` | Summarise a saved log (the most recent by default). Only reads `.jsonl` files in the log folder; a line cut off by a crash is skipped and counted in `skipped_lines` |
 
 ## Project layout
@@ -301,12 +325,14 @@ src/brand-data.js    loads the files in data/brands
 src/index.js         MCP server and tool definitions
 src/prompts.js       ready-made workflows offered as MCP prompts
 src/report.js        PDF layout of the conversation report (pdfkit)
+src/history.js       car history: one file per event, on this computer
 src/dashboard.js     live dashboard: local web server and polling loop
 src/dashboard-page.js  the dashboard page (HTML, CSS, browser JavaScript)
 src/dashboard-help.js  texts of the dashboard's tooltips
 src/phone.js         phone access: this computer's network address and the QR code
 test/driver.js       driver tests against a fake adapter (multi-line replies, timeouts, drops)
 test/brand.js        brand sensor tests, against replies recorded from real cars
+test/history.js      car history tests: recognising cars, updates, damaged files
 test/dashboard.js    dashboard tests: access checks, live data, phone access, dropped replies
 test/smoke.js        end-to-end test through a real MCP client
 scripts/build-exe.js single-executable build

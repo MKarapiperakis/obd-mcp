@@ -63,7 +63,8 @@ export const PROMPTS = [
 1. ${CONNECT(a)}
 2. Call read_readiness (is the light really on, how many codes) and read_fault_codes.
 3. For each code, explain what it means for this kind of fault, then read the live data that confirms or rules out the usual causes (for example fuel trims, maf_rate and intake_air_temp for lean/rich codes; coolant_temp for thermostat codes; rpm and engine_load for misfires).
-4. Give the most likely causes in order, what I can check myself, and when to see a mechanic.
+4. If the result has a history with the same codes, say what happened last time and whether it worked, and compare the old readings with today's. It's a hint, not the answer.
+5. Give the most likely causes in order, what I can check myself, and when to see a mechanic. Then offer once to save this in the car's history (save_event, only after I say yes).
 
 ${RULES}`,
   },
@@ -233,7 +234,7 @@ ${RULES}`,
 1. ${CONNECT(a)}
 2. Call read_fault_codes and read_readiness, and list the codes with a one-line meaning each, so there is a record of them.
 3. Explain before doing anything: clearing turns off the light but does not fix the cause; the code will return if the fault is still there; readiness monitors reset to incomplete, so the car can fail an emissions inspection until it has been driven for a while (often 50-150 km of mixed driving). Engine should be OFF with ignition ON.
-4. Ask me to confirm. Only after I say yes, call clear_fault_codes with confirm: true, then read_fault_codes and read_readiness again to verify.
+4. Ask me to confirm. Only after I say yes, call clear_fault_codes with confirm: true, then read_fault_codes and read_readiness again to verify. If this fault is in the car's history, or I said what was repaired, offer once to save that the codes were cleared (save_event).
 
 ${RULES}`,
   },
@@ -298,6 +299,38 @@ ${RULES}`,
 5. Verdict: ready / not yet, and what to do.
 
 ${RULES}`,
+  },
+  {
+    // The car's history (history.js): files on this computer, saved only after a yes.
+    name: 'remember',
+    title: 'Remember this about my car',
+    description: 'Save a fault or repair in the car\'s history on this computer, so a later chat can find it. Asks before saving.',
+    args: { details: z.string().optional().describe('What happened, e.g. "cleaning the air flow sensor fixed it"') },
+    text: (a) => `Remember this about my car.${a.details ? `\nWhat happened: ${a.details}` : ''}
+
+1. Take the facts from what I wrote and from this conversation. Don't take new readings just for this. If neither says what happened, ask me.
+2. Call read_history for this car. If it isn't connected, ask me which car it is, then pass its nickname. If the same fault is already saved, update that event instead of adding a second one. If the car has no history yet, ask me for a short nickname. If a saved name is similar, ask whether it is the same car.
+3. Show me exactly what you will save: car, date, codes, mileage, key readings, symptoms, likely cause, repair, status (open, fixed or came back) and whether the codes were cleared. Leave out what isn't known; don't guess. Use status "fixed" only if I said it worked or the readings show it. End with: "Not saved yet. Reply yes to save it."
+4. Only after I say yes, call save_event with confirm: true. Then tell me in one line that it is saved, on this computer.
+
+Leave out the VIN, number plate, names, addresses and places.`,
+  },
+  {
+    name: 'history',
+    title: 'What happened to this car before?',
+    description: 'Past faults and repairs you saved, and whether they worked. Also deletes them.',
+    args: { details: z.string().optional().describe('A nickname, code or symptom, or e.g. "delete golf"') },
+    text: (a) => `Look in my car's history.${a.details ? `\nWhat I'm looking for: ${a.details}` : ''}
+
+If I asked to delete or forget something:
+1. Call read_history, show me the events that would be deleted, say that it can't be undone, and ask.
+2. Only after I say yes, call delete_history with confirm: true and those ids, or with the car for its whole history. Tell me what was deleted.
+
+Otherwise:
+1. Call read_history: with the nickname if I gave one, else for the connected car. If no car is connected, use the only saved car or ask me which one. No adapter is needed for this.
+2. Start with a direct answer: has this happened before, and what fixed it? Then a table, newest first: date, mileage, codes, cause, repair, status.
+3. If the car is connected, also call read_fault_codes, and compare the old readings with today's when they help. The history is a hint: the same code can have another cause this time, and a code that wasn't cleared after a repair stays stored.
+4. If there is nothing, say so. Never present another car's history as this one's.`,
   },
   {
     // Not a diagnosis: a summary of the conversation so far, saved as a file the user can

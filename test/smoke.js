@@ -31,6 +31,9 @@ import { Simulator } from '../src/simulator.js';
 // Optional first argument: path to a built executable. Without it, run the source.
 const exe = process.argv[2];
 
+// A new, empty folder for the car history of this run; deleted at the end.
+const historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'obd-mcp-test-history-'));
+
 // Start the server as a child process and talk MCP over its stdin/stdout, which is
 // exactly what Claude Desktop / Claude Code do.
 const transport = new StdioClientTransport({
@@ -43,6 +46,7 @@ const transport = new StdioClientTransport({
     OBD_TARGET: '', // ignore any auto-connect setting you might have; the test connects itself
     OBD_VEHICLE: '', // and any car setting: the test sets the car itself
     OBD_MCP_REPORT_DIR: path.join(os.tmpdir(), 'obd-mcp-test-reports'),
+    OBD_MCP_HISTORY_DIR: historyDir, // never your real car history
   },
 });
 const client = new Client({ name: 'smoke-test', version: '1' });
@@ -85,13 +89,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- 1. The server lists all its tools ----------------------------------------------
 const { tools } = await client.listTools();
 console.log('tools:', tools.map((t) => t.name).join(', '));
-check(tools.length === 21, `expected 21 tools, got ${tools.length}`);
+check(tools.length === 24, `expected 24 tools, got ${tools.length}`);
 
 // ...and its ready-made workflows (prompts.js). Fetch one to check it builds a message
 // that includes the argument we pass.
 const { prompts } = await client.listPrompts();
 console.log('prompts:', prompts.map((p) => p.name).join(', '));
-check(prompts.length === 16, `expected 16 prompts, got ${prompts.length}`);
+check(prompts.length === 18, `expected 18 prompts, got ${prompts.length}`);
 const prompt = await client.getPrompt({ name: 'check_engine', arguments: { details: 'rough idle when cold' } });
 const promptText = prompt.messages[0]?.content?.text ?? '';
 check(promptText.includes('rough idle when cold') && promptText.includes('read_fault_codes'),
@@ -211,6 +215,47 @@ check(mileage?.data?.odometer?.value === 98450.3 && mileage?.data?.engine_run_ti
 // ---- 5. Fault codes and vehicle info -------------------------------------------------
 const dtcs = await call('read_fault_codes');
 check(dtcs?.codes?.includes('P0171'), 'expected the simulator\'s P0171 code');
+
+check(!('history' in (dtcs ?? {})), 'without a saved history, the codes come without one');
+
+// ---- 5b. The car's history (test/history.js tests it in depth) -------------------------
+await call('save_event', { car: 'golf', codes: ['P0171'] }, { expectError: true }); // no confirm
+await call('save_event', { confirm: true, codes: ['P0171'] }, { expectError: true }); // first time: needs a nickname
+const event = await call('save_event', { confirm: true, car: 'my Golf', codes: ['p0171'], readings: 'before the repair: long-term fuel trim +9.4 %',
+  likely_cause: 'dirty air flow sensor', repair: 'cleaned it, car WVWZZZ1KZ6W000001', status: 'fixed', codes_cleared: false });
+check(event?.saved?.car === 'Golf' && event.saved.simulator === true && event.saved.codes[0] === 'P0171' && /Volkswagen Golf/.test(event.saved.model ?? ''), 'save_event keeps the event');
+const historyFiles = fs.readdirSync(historyDir);
+check(historyFiles.length === 1 && !fs.readFileSync(path.join(historyDir, historyFiles[0]), 'utf8').includes('WVWZZZ1KZ6W000001'), 'the VIN is never written to the history');
+const seenAgain = await call('read_fault_codes');
+check(seenAgain?.codes?.includes('P0171') && seenAgain?.history?.car === 'Golf' && seenAgain.history.same_codes_before?.[0]?.repair?.startsWith('cleaned it'),
+  'read_fault_codes reports that the code was there before');
+const modsAgain = await call('read_module_codes');
+check(Array.isArray(modsAgain?.history?.same_codes_before), 'read_module_codes looks in the history too');
+const cameBack = await call('save_event', { confirm: true, id: event?.saved?.id, status: 'came_back' });
+check(cameBack?.updated?.status === 'came_back' && cameBack.updated.status_history?.length === 2 && cameBack.updated.repair, 'an update changes one field and keeps the rest');
+await call('connect', { target: 'sim:kia' });
+const kiaHistory = await call('read_fault_codes');
+check(!('history' in (kiaHistory ?? {})), 'another car does not get this car\'s history');
+await call('save_event', { confirm: true, car: 'golf', codes: ['P0300'] }, { expectError: true }); // nickname of another car
+await call('disconnect');
+const offline = await call('read_history');
+check(offline?.saved_cars?.length === 1 && offline.saved_cars[0].car === 'Golf', 'without a car, read_history lists the saved cars');
+const byName = await call('read_history', { car: 'the golf', code: 'P0171' });
+check(byName?.events?.length === 1, 'the history can be read by nickname, without an adapter');
+await call('save_event', { confirm: true, car: 'old kia', codes: ['P0171'] }); // not connected: by nickname only
+await call('connect', { target: 'sim:kia' });
+const unlinked = await call('read_fault_codes');
+check(/old kia/.test(unlinked?.history?.note ?? '') && !unlinked.history.same_codes_before, 'a car saved by nickname only is offered, not assumed');
+await call('save_event', { confirm: true, car: 'old kia' });
+const linked = await call('read_fault_codes');
+check(linked?.history?.car === 'old kia', 'once linked, the car is recognised');
+await call('delete_history', { confirm: true, car: 'old kia' });
+await call('disconnect');
+await call('delete_history', { car: 'golf' }, { expectError: true }); // no confirm
+await call('delete_history', { confirm: true, ids: ['../../x'] }, { expectError: true });
+const gone = await call('delete_history', { confirm: true, car: 'golf' });
+check(gone?.deleted?.length === 1 && fs.readdirSync(historyDir).length === 0, 'delete_history deletes the files');
+await call('connect', { target: 'sim' });
 
 // The simulator's light is on with 1 code; all self-tests done except the evap system.
 const ready = await call('read_readiness');
@@ -363,6 +408,8 @@ await client.close(); // also stops the server process
 let running = true;
 try { process.kill(serverPid, 0); } catch { running = false; } // signal 0 = only check that it exists
 check(!running, 'the server should exit with the client, also with the dashboard started');
+
+fs.rmSync(historyDir, { recursive: true, force: true });
 
 // ---- Result -------------------------------------------------------------------------
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nall checks passed');
