@@ -87,6 +87,19 @@ export class Simulator {
     // [0x01, 0x71] decodes to P0171; see decodeDtcBytes in pids.js.
     this.dtcs = dtcs;
 
+    // Mode 07: noticed once, not confirmed yet. P0101 = air flow sensor out of range, which
+    // points to one of the usual causes of P0171. Only on the VW.
+    this.pending = dtcs.length && ['vw', 'drive'].includes(car) ? [[0x01, 0x01]] : [];
+    // Mode 0A: emissions codes that clearing doesn't remove. null = the car doesn't know the
+    // request, like most cars before about 2010 (here the Kia, for the tests).
+    this.permanent = car === 'kia' ? null : [...dtcs];
+    // Mode 02: what the engine was doing when the first code was stored. PID -> data bytes,
+    // the reverse of the formulas in pids.js: 64 km/h, 2350 rpm, 88 °C, trims +12.5 / +7.8 %.
+    this.freezeFrame = dtcs.length ? {
+      '02': dtcs[0], '04': [0x7a], '05': [128], '06': [0x90], '07': [0x8a], '0C': twoBytes(2350 * 4),
+      '0D': [64], '0F': [62], '10': twoBytes(1420), '11': [0x3d], '1F': twoBytes(1260), '42': twoBytes(14150),
+    } : null;
+
     // Self-test results since the codes were last cleared (PID 01, see decodeMonitorStatus
     // in pids.js). This car has finished every test except the evaporative system.
     // Clearing codes (mode 04) resets all of them to "incomplete", like a real car.
@@ -360,10 +373,33 @@ export class Simulator {
       return canReply([0x43, this.dtcs.length, ...this.dtcs.flat()]); // [[1,0x71]] -> "43 01 01 71"
     }
 
+    // ---- Modes 07 and 0A: pending and permanent codes, in the same format as mode 03 ----
+    if (cmd === '07') return canReply([0x47, this.pending.length, ...this.pending.flat()]);
+    if (cmd === '0A') return this.permanent ? canReply([0x4a, this.permanent.length, ...this.permanent.flat()]) : 'NO DATA';
+
+    // ---- Mode 02: freeze frame ("02 0C 00" = rpm in frame 0) ---------------------------
+    if (/^02[0-9A-F]{2}00$/.test(cmd)) {
+      const pid = cmd.slice(2, 4);
+      const n = parseInt(pid, 16);
+      let data = this.freezeFrame?.[pid];
+      if (pid === '02') data ??= [0, 0]; // no frame stored
+      else if (this.freezeFrame && n % 0x20 === 0 && n <= 0x40) {
+        // Which of the next 32 PIDs the frame has: one bit each, the highest bit first.
+        data = [0, 0, 0, 0];
+        for (const p of Object.keys(this.freezeFrame)) {
+          const i = parseInt(p, 16) - n - 1;
+          if (i >= 0 && i < 32) data[i >> 3] |= 0x80 >> (i % 8);
+        }
+      }
+      return data ? canReply([0x42, n, 0x00, ...data]) : 'NO DATA';
+    }
+
     // ---- Mode 04: clear fault codes ---------------------------------------------------
     // Reply: "44" (0x40 + 4) means done.
     if (cmd === '04') {
       this.dtcs = [];
+      this.pending = [];
+      this.freezeFrame = null; // the permanent codes stay, as on a real car
       this.monitorsReset = true;
       // Clearing resets every "since codes cleared" and "with light on" counter, as on a
       // real car. The lifetime counters (odometer, engine run time) are not affected.

@@ -61,8 +61,8 @@ export const PROMPTS = [
     text: (a) => `My check-engine light is on. Please diagnose it.${a.details ? `\nWhat I noticed: ${a.details}` : ''}
 
 1. ${CONNECT(a)}
-2. Call read_readiness (is the light really on, how many codes) and read_fault_codes.
-3. For each code, explain what it means for this kind of fault, then read the live data that confirms or rules out the usual causes (for example fuel trims, maf_rate and intake_air_temp for lean/rich codes; coolant_temp for thermostat codes; rpm and engine_load for misfires).
+2. Call read_readiness (is the light really on, how many codes) and read_fault_codes. If there is a stored or pending code, also call read_freeze_frame.
+3. Say when the fault happened, from the freeze frame (cold or warm, idling or at speed). For each code, explain what it means for this kind of fault, then read the live data that confirms or rules out the usual causes (for example fuel trims, maf_rate and intake_air_temp for lean/rich codes; coolant_temp for thermostat codes; rpm and engine_load for misfires).
 4. If the result has a history with the same codes, say what happened last time and whether it worked, and compare the old readings with today's. It's a hint, not the answer.
 5. Give the most likely causes in order, what I can check myself, and when to see a mechanic. Then offer once to save this in the car's history (save_event, only after I say yes).
 
@@ -76,7 +76,7 @@ ${RULES}`,
     text: (a) => `Give my car a full health check.
 
 1. ${CONNECT(a)}
-2. Call read_fault_codes, read_readiness, read_vehicle_info, and read_live_data with no sensors (the standard snapshot).
+2. Call read_fault_codes, read_readiness, read_vehicle_info, and read_live_data with no sensors (the standard snapshot). If there is a stored or pending code, also call read_freeze_frame.
 3. Report as a table: reading, value, normal range, status (OK / watch / problem). Typical ranges for a warm engine at idle: coolant 85-105 °C, idle 600-1000 rpm, fuel trims within ±10 %, voltage 13.5-14.8 V running or 12.4-12.7 V engine off.
 4. End with a short summary: anything that needs attention, in order of importance.
 
@@ -232,7 +232,7 @@ ${RULES}`,
     text: (a) => `I'd like to clear my fault codes.
 
 1. ${CONNECT(a)}
-2. Call read_fault_codes and read_readiness, and list the codes with a one-line meaning each, so there is a record of them.
+2. Call read_fault_codes, read_freeze_frame and read_readiness, and list the codes with a one-line meaning each, so there is a record of them, with the freeze frame values (when the fault happened): clearing erases them.
 3. Explain before doing anything: clearing turns off the light but does not fix the cause; the code will return if the fault is still there; readiness monitors reset to incomplete, so the car can fail an emissions inspection until it has been driven for a while (often 50-150 km of mixed driving). Engine should be OFF with ignition ON.
 4. Ask me to confirm. Only after I say yes, call clear_fault_codes with confirm: true, then read_fault_codes and read_readiness again to verify. If this fault is in the car's history, or I said what was repaired, offer once to save that the codes were cleared (save_event).
 
@@ -247,7 +247,7 @@ ${RULES}`,
 
 1. ${CONNECT(a)}
 2. Call read_vehicle_info (VIN), read_fault_codes, read_readiness, and read_live_data with ["distance_since_codes_cleared", "distance_with_mil_on", "run_time_since_start", "coolant_temp", "rpm", "control_module_voltage", "short_term_fuel_trim_b1", "long_term_fuel_trim_b1"]. Also read odometer and engine_run_time_total, ask me for the dashboard odometer reading, and check them against it (the mileage_check workflow gives the full table).
-3. Red flags to check: several readiness monitors incomplete, or distance_since_codes_cleared very low (under ~100 km), means the codes were cleared or the battery disconnected recently, possibly to hide a fault. Any distance_with_mil_on above 0 means it was driven with the light on.
+3. Red flags to check: several readiness monitors incomplete, or distance_since_codes_cleared very low (under ~100 km), means the codes were cleared or the battery disconnected recently, possibly to hide a fault. A permanent code without the same stored code means a fault was cleared and the car hasn't confirmed the repair. Pending codes are faults on their way. Any distance_with_mil_on above 0 means it was driven with the light on.
 4. Decode what the VIN tells you (manufacturer, model year where possible) and ask me to compare it with the documents and the VIN plate on the car.
 5. Finish with a verdict: looks clean / ask the seller about X / walk away, with reasons.
 
@@ -294,7 +294,7 @@ ${RULES}`,
 
 1. ${CONNECT(a)}
 2. Call read_readiness and read_fault_codes.
-3. Rules of thumb: the check-engine light must be off with no stored codes; most inspections accept at most one incomplete monitor for cars from 2001 on (often the evaporative system), and none or one for older ones. Rules vary by country, so say that I should check the local rules.
+3. Rules of thumb: the check-engine light must be off with no stored codes; a permanent code fails the inspection in some places; a pending code can turn the light on soon; most inspections accept at most one incomplete monitor for cars from 2001 on (often the evaporative system), and none or one for older ones. Rules vary by country, so say that I should check the local rules.
 4. For each incomplete monitor, explain what kind of driving completes it (for example a cold start followed by steady motorway driving; the evaporative system often needs a fuel level between 15 and 85 % and an overnight cool-down).
 5. Verdict: ready / not yet, and what to do.
 

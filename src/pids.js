@@ -126,6 +126,12 @@ export const DEFAULT_SNAPSHOT = [
   'control_module_voltage', 'fuel_level',
 ];
 
+// The sensors worth asking for in a freeze frame (mode 02): what the engine was doing when
+// a fault was stored. Without the counters and the odometer, which say nothing about that
+// moment. Cars store only some of them.
+export const FREEZE_FRAME_PIDS = ['0D', '0C', '05', '04', '11', '1F', '06', '07', '10', '0B',
+  '0F', '0E', '42', '2F', '33', '46', '5C', '5E'];
+
 // -------------------------------------------------------------------------------------
 // Trouble codes (DTCs, Diagnostic Trouble Codes), e.g. "P0171".
 //

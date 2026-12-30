@@ -22,7 +22,7 @@
 
 import { EventEmitter } from 'node:events';
 import { openTransport } from './transports.js';
-import { PIDS, PID_BY_NAME, decodeDtcBytes, decodeMonitorStatus } from './pids.js';
+import { PIDS, PID_BY_NAME, FREEZE_FRAME_PIDS, decodeDtcBytes, decodeMonitorStatus } from './pids.js';
 import { checkRequest } from './safety.js';
 import {
   decodeUdsDtcs, decodeDtcCount, summariseSupported, decodeKwpDtcs, decodeModuleVin, NEGATIVE_REPLIES, FAULT_MASK_HEX,
@@ -394,12 +394,8 @@ export class Elm327 extends EventEmitter {
   // -----------------------------------------------------------------------------------
   async readDtcs() {
     const reply = await this.send('03', 5000);
-
-    // A mode 03 reply STARTS with "43". Only look at the first byte: a code such as
-    // P0443 contains the byte 43 too, and mustn't be mistaken for a new reply.
-    const messages = Elm327.#messages(reply).filter((m) => m.bytes[0] === 0x43);
-
-    if (!messages.length) {
+    const codes = Elm327.#codeList(reply, 0x43);
+    if (!codes) {
       // Some cars say "no codes stored" with NO DATA instead of "43 00".
       if (/NO DATA/i.test(reply)) return [];
       // Anything else (UNABLE TO CONNECT, CAN ERROR, BUS INIT: ...ERROR, ?, STOPPED...)
@@ -408,11 +404,44 @@ export class Elm327 extends EventEmitter {
       throw new Error(`The car did not answer the fault-code request (reply: ${reply || 'empty'}). ` +
         'Check that the ignition is on, then try again.');
     }
+    return codes;
+  }
+
+  // -----------------------------------------------------------------------------------
+  // Two more lists of engine codes, in the same format as mode 03:
+  //   pending (mode 07)     noticed in this or the last drive, not confirmed yet
+  //   permanent (mode 0A)   emissions faults that clearing doesn't remove: only the car
+  //                         does, once its own self-test has passed. About 2010 on.
+  // Returns { codes: [...] }, or { codes: null, note } when the car gives no list. That is
+  // not the same as "no codes", so it is never reported as an empty list.
+  // -----------------------------------------------------------------------------------
+  readPendingDtcs() { return this.#extraDtcs('07', 0x47); }
+  readPermanentDtcs() { return this.#extraDtcs('0A', 0x4a); }
+
+  async #extraDtcs(request, replyByte) {
+    let reply;
+    try { reply = await this.send(request, 5000); } catch (e) {
+      if (!this.connected) throw e; // the adapter is gone: a real error
+      return { codes: null, note: e.message };
+    }
+    const codes = Elm327.#codeList(reply, replyByte);
+    if (codes) return { codes };
+    return { codes: null, note: /NO DATA|^7F/im.test(reply)
+      ? 'The car gave no answer to this request: it has none, or it does not support the request.'
+      : `Unexpected reply: ${reply || 'empty'}` };
+  }
+
+  // The codes in the reply to mode 03, 07 or 0A, or null when no message is such a reply.
+  static #codeList(reply, replyByte) {
+    // A reply STARTS with this byte (43 for mode 03). Only look at the first byte: a code
+    // such as P0443 contains the byte 43 too, and mustn't be mistaken for a new reply.
+    const messages = Elm327.#messages(reply).filter((m) => m.bytes[0] === replyByte);
+    if (!messages.length) return null;
 
     // A Set ignores duplicates: if two ECUs report the same code, we only list it once.
     const codes = new Set();
     for (const { bytes, multiFrame } of messages) {
-      let data = bytes.slice(1);       // everything after "43"
+      let data = bytes.slice(1);       // everything after the reply byte
 
       // Newer cars (CAN protocol) put a "how many codes" byte first: "43 01 01 71".
       // Older protocols don't: "43 01 71". Codes are always pairs, so an odd number of
@@ -426,6 +455,69 @@ export class Elm327 extends EventEmitter {
       decodeDtcBytes(data).forEach((c) => codes.add(c));
     }
     return [...codes]; // Set -> plain array
+  }
+
+  // -----------------------------------------------------------------------------------
+  // Read the freeze frame (mode 02): the sensor values the engine computer saved at the
+  // moment it stored a fault. Usually there is one, for one code.
+  //
+  // The request is like mode 01 with a frame number added, "02 0C 00" = rpm in frame 0
+  // (the only frame every car has). The reply repeats both: "42 0C 00 24 B8".
+  // PID 02 is special: the code that caused the frame, 00 00 when there is none.
+  //
+  // Returns { code, readings: { rpm: { value, unit }, ... }, note? }, or { code: null, note }.
+  // -----------------------------------------------------------------------------------
+  async readFreezeFrame() {
+    // The data bytes of every ECU that answered this PID, frame number removed.
+    const ask = async (pid) => {
+      const reply = await this.send(`02${pid}00`, 5000);
+      const data = Elm327.#messages(reply).map((m) => m.bytes)
+        .filter((b) => b[0] === 0x42 && b[1] === parseInt(pid, 16) && b[2] === 0x00).map((b) => b.slice(3));
+      return { reply, data };
+    };
+
+    const first = await ask('02');
+    const triggers = first.data.filter((d) => d.length >= 2);
+    if (!triggers.length) {
+      if (/NO DATA|^7F/im.test(first.reply)) return { code: null, note: 'The car gave no freeze frame: none is stored, or it does not support this.' };
+      throw new Error(`The car did not answer the freeze-frame request (reply: ${first.reply || 'empty'}). Check that the ignition is on, then try again.`);
+    }
+    const codes = [...new Set(triggers.flatMap((d) => decodeDtcBytes(d.slice(0, 2))))];
+    if (!codes.length) return { code: null, note: 'No freeze frame is stored.' };
+
+    // Which PIDs are in the frame: PIDs 00, 20 and 40 each answer with 32 yes/no bits for the
+    // next 32 PIDs. A block without an answer is unknown, so its PIDs are simply asked.
+    const inFrame = {};
+    for (const block of ['00', '20', '40']) {
+      const data = await ask(block).then((r) => r.data, (e) => { if (!this.connected) throw e; return []; });
+      for (const d of data.filter((x) => x.length >= 4)) {
+        for (let i = 0; i < 32; i++) {
+          const pid = (parseInt(block, 16) + i + 1).toString(16).toUpperCase().padStart(2, '0');
+          inFrame[pid] ||= ((d[i >> 3] >> (7 - (i % 8))) & 1) === 1;
+        }
+      }
+    }
+
+    const readings = {};
+    const differs = [];
+    for (const pid of FREEZE_FRAME_PIDS) {
+      if (inFrame[pid] === false) continue;
+      const def = PIDS[pid];
+      let answers;
+      try { answers = (await ask(pid)).data; } catch (e) {
+        if (!this.connected) throw e;
+        continue; // one slow sensor shouldn't cost the rest
+      }
+      const values = [...new Set(answers.filter((d) => d.length >= def.bytes).map((d) => def.decode(d.slice(0, def.bytes))))];
+      // Two ECUs (engine and gearbox) can each hold a frame, and without the sender it isn't
+      // known which value belongs to which. Leave the value out rather than mix two moments.
+      if (values.length === 1) readings[def.name] = { value: values[0], unit: def.unit };
+      else if (values.length) differs.push(def.name);
+    }
+    const notes = [];
+    if (codes.length > 1) notes.push(`More than one control module holds a freeze frame (${codes.join(', ')}); it is not known which one each value belongs to.`);
+    if (differs.length) notes.push(`Left out, because two modules gave different values: ${differs.join(', ')}.`);
+    return { code: codes[0], readings, ...(notes.length && { note: notes.join(' ') }) };
   }
 
   // -----------------------------------------------------------------------------------

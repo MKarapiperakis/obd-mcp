@@ -105,7 +105,7 @@ Common diagnostic tasks, each a fixed sequence of readings plus what "normal" lo
 
 | Claude Code plugin | Server prompt (Claude Desktop **+** menu, or `/mcp__obd__<name>`) | What it does |
 |---|---|---|
-| `/obd:check-engine [symptoms]` | `check_engine` | Reads the codes and the live data that confirm or rule out the usual causes; ranks causes, urgency, next steps |
+| `/obd:check-engine [symptoms]` | `check_engine` | Reads the codes, the freeze frame (when it happened) and the live data that confirm or rule out the usual causes; ranks causes, urgency, next steps |
 | `/obd:health-check` | `health_check` | Codes, readiness, all sensors and battery in one table with OK / watch / problem |
 | `/obd:all-sensors` | `all_sensors` | Every sensor the car reports in one table: sensor, value and a short explanation of what it means and whether it looks normal; lists the sensors the car doesn't support |
 | `/obd:dashboard [adapter] [phone]` | `dashboard` | Opens a [live dashboard](#live-dashboard) in your browser: gauges, charts, fault codes and readiness. With `phone`, also shows a QR code to open it on your phone |
@@ -164,7 +164,7 @@ Installing the `obd` plugin adds all of the following at once. Each part also ha
 
 | Part | Name | How you use it | File |
 |---|---|---|---|
-| MCP server | `obd` | Started automatically; gives Claude the [24 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
+| MCP server | `obd` | Started automatically; gives Claude the [25 tools](#tools-claude-can-use). See them with `/mcp` | `.claude-plugin/plugin.json`, `scripts/plugin-start.js`, `src/` |
 | Commands (18) | `/obd:check-engine`, `/obd:health-check`, `/obd:all-sensors`, `/obd:dashboard`, `/obd:module-codes`, `/obd:module-summary`, `/obd:module-vins`, `/obd:battery-check`, `/obd:warm-up-test`, `/obd:fuel-trims`, `/obd:drive-log`, `/obd:clear-codes`, `/obd:used-car-check`, `/obd:mileage-check`, `/obd:emissions-ready`, `/obd:remember`, `/obd:history`, `/obd:export-report` | Type `/obd:` to see the list, with a short description and argument hint for each | `commands/*.md` |
 | MCP prompts (18) | `check_engine`, `health_check`, `all_sensors`, `dashboard`, `module_codes`, `module_summary`, `module_vins`, `battery_check`, `warm_up_test`, `fuel_trims`, `drive_log`, `clear_codes`, `used_car_check`, `mileage_check`, `emissions_ready`, `remember`, `history`, `export_report` | The same workflows, served by the MCP server itself, so clients without plugins (Claude Desktop) get them too. In Claude Code: `/mcp__obd__check_engine` | `src/prompts.js` |
 | Skill | `obd-diagnostics` | Loaded automatically when you ask about your car in your own words | `skills/obd-diagnostics/SKILL.md` |
@@ -179,7 +179,7 @@ The plugin has no hooks, output styles or other components: nothing runs unless 
 **The `obd-diagnostics` skill** is Claude's reference for car questions. It contains:
 - the diagnostic method: connect first, ask (optionally, once) which car it is, start with readiness and fault codes, then read only the live data that tests a hypothesis, and combine readings rather than trusting one value
 - normal ranges for coolant, idle rpm, fuel trims, battery and charging voltage, engine load, intake air temperature, air flow and manifold pressure
-- how to read fault codes (P/C/B/U, generic vs manufacturer-specific, the common code families)
+- how to read fault codes (P/C/B/U, generic vs manufacturer-specific, the common code families), stored, pending and permanent codes, and the freeze frame
 - what readiness monitors mean, and why "all incomplete" is a red flag on a used car
 - how to check the mileage: compare the ECU's odometer and engine hours with the dashboard, and which counters can never exceed the total
 - how to use the car's history: as a hint, saved and deleted only after your yes
@@ -296,7 +296,8 @@ There is nothing to set up, and no account. To try it without a car: *"connect t
 | `read_all_sensors` | Every sensor the server knows, read once: the ones the car reports (value and unit) and a list of the ones it doesn't support |
 | `read_brand_sensors` | The sensors of this brand and model beyond the standard ones (UDS `22`): see [Brand sensors](#brand-sensors). Needs the make, model and year; says which models are supported and whether the year was tested |
 | `open_dashboard` | Start the live dashboard and open it in the browser. With `phone_access: true`, also make it reachable from a phone in the same network and show a QR code; `false` turns that off |
-| `read_fault_codes` | Stored trouble codes such as `P0171`. Claude explains what they mean. If you saved events with the same codes, they are included (also in `read_module_codes`) |
+| `read_fault_codes` | The engine's stored codes such as `P0171`, plus pending codes (noticed, not confirmed yet) and permanent codes (emissions faults that clearing doesn't remove, about 2010 on). Claude explains what they mean. If you saved events with the same codes, they are included (also in `read_module_codes`) |
+| `read_freeze_frame` | The sensor values the engine computer saved when it stored a fault (OBD mode `02`): speed, rpm, temperature, load, fuel trims and more, as far as the car stores them. Shows when the fault happens. Clearing the codes erases it |
 | `read_module_codes` | Fault codes from every control module the server knows for the car's make (UDS `19 02`, fault statuses only; older modules that refuse UDS are asked again in KWP2000, `18`): engine, gearbox, ABS, airbag, power steering, cluster, body. Make from `set_vehicle` or the VIN. CAN cars only. Module addresses: `src/modules.js` |
 | `read_module_summary` | Per module: number of fault codes (UDS `19 01`), number of faults it can detect and how many of its self-tests haven't run since its codes were cleared (`19 0A`). With `module`, also every code that module supports |
 | `read_module_vins` | The VIN each module stores (UDS `22 F190`, KWP2000 `1A 90`), compared with the car's own: matches, partial, blank or different |

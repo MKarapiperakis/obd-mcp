@@ -321,11 +321,30 @@ async function pastEvents(codes) {
 // The description tells Claude to explain the codes. The server only returns "P0171";
 // the meaning comes from Claude's own knowledge.
 server.registerTool('read_fault_codes', {
-  description: 'Read stored diagnostic trouble codes (DTCs, e.g. P0171). Explain each code to the user in plain language. To know whether the check-engine light is on, use read_readiness.',
+  description: 'Read the engine\'s diagnostic trouble codes (DTCs, e.g. P0171): codes = stored and confirmed; pending_codes = noticed recently, not confirmed yet, often before the light comes on; permanent_codes = emissions faults that clearing doesn\'t remove (about 2010 on). null means the car gave no such list, not that there are none. If there is a stored or pending code, also call read_freeze_frame. Explain each code to the user in plain language. To know whether the check-engine light is on, use read_readiness.',
 }, guard(async () => {
-  const codes = await elm.readDtcs();
-  return json({ count: codes.length, codes, ...(await pastEvents(codes)) });
+  const codes = await elm.readDtcs(); // first: this one fails with a clear error when the car doesn't answer
+  const pending = await elm.readPendingDtcs();
+  const permanent = await elm.readPermanentDtcs();
+  const all = [...new Set([...codes, ...(pending.codes ?? []), ...(permanent.codes ?? [])])];
+  return json({
+    count: codes.length,
+    codes,
+    pending_codes: pending.codes,
+    ...(pending.note && { pending_note: pending.note }),
+    permanent_codes: permanent.codes,
+    ...(permanent.note && { permanent_note: permanent.note }),
+    ...(await pastEvents(all)),
+  });
 }, 'read_fault_codes'));
+
+// Mode 02: the sensor values the engine computer saved when it stored a fault.
+server.registerTool('read_freeze_frame', {
+  description: 'Read the freeze frame: the sensor values (speed, rpm, coolant temperature, load, fuel trims...) the engine computer saved at the moment it stored a fault. Call it when read_fault_codes finds a stored or pending code, before looking for causes: it shows when the fault happens (cold or warm, idling or at speed, how long after starting). These are past values, not live ones; compare them with read_live_data. A car usually keeps one frame, for one code. Clearing the codes erases it, so read it before clearing. Read-only.',
+}, guard(async () => {
+  const { code, readings, note } = await elm.readFreezeFrame();
+  return json({ available: !!code, code, ...(readings && { readings }), ...(note && { note }) });
+}, 'read_freeze_frame'));
 
 // Which modules to ask: the make from set_vehicle, otherwise from the VIN; then the
 // standard OBD range plus that make's modules (modules.js). Shared by the module tools.
@@ -460,7 +479,7 @@ server.registerTool('read_readiness', {
 // 2. z.literal(true) means the call is rejected unless confirm is exactly `true`.
 //    Claude can't call it "by accident" with no arguments.
 server.registerTool('clear_fault_codes', {
-  description: 'Clear stored fault codes and turn off the check-engine light. This also resets emissions readiness monitors. Only call after the user explicitly asks, and pass confirm: true. Engine should be OFF, ignition ON.',
+  description: 'Clear stored fault codes and turn off the check-engine light. This also resets emissions readiness monitors and erases the freeze frame (read_freeze_frame first). Permanent codes stay until the self-test of the car passes. Only call after the user explicitly asks, and pass confirm: true. Engine should be OFF, ignition ON.',
   inputSchema: { confirm: z.literal(true) },
 }, guard(async () => json({ cleared: await elm.clearDtcs() }), 'clear_fault_codes'));
 
@@ -731,7 +750,7 @@ server.registerTool('save_event', {
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('When it happened, YYYY-MM-DD. Default: today'),
     codes: z.array(z.string().trim().regex(/^[PCBU][0-9A-F]{4}(-[0-9A-F]{2})?$/i)).max(50).optional().describe('Fault codes, e.g. ["P0171"]'),
     mileage_km: z.number().int().min(0).max(5000000).optional().describe('Total mileage in km, if known'),
-    readings: historyText('The key readings that show the fault, with units, and whether they are from before or after the repair'),
+    readings: historyText('The key readings that show the fault, with units, and whether they are from before or after the repair; also when the fault happened, from the freeze frame'),
     symptoms: historyText('What the user noticed'),
     likely_cause: historyText('The most likely cause, and how sure it is'),
     repair: historyText('What was done or replaced'),

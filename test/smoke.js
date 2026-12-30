@@ -89,7 +89,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- 1. The server lists all its tools ----------------------------------------------
 const { tools } = await client.listTools();
 console.log('tools:', tools.map((t) => t.name).join(', '));
-check(tools.length === 24, `expected 24 tools, got ${tools.length}`);
+check(tools.length === 25, `expected 25 tools, got ${tools.length}`);
 
 // ...and its ready-made workflows (prompts.js). Fetch one to check it builds a message
 // that includes the argument we pass.
@@ -216,6 +216,9 @@ check(mileage?.data?.odometer?.value === 98450.3 && mileage?.data?.engine_run_ti
 const dtcs = await call('read_fault_codes');
 check(dtcs?.codes?.includes('P0171'), 'expected the simulator\'s P0171 code');
 
+check(dtcs?.pending_codes?.join() === 'P0101' && dtcs?.permanent_codes?.join() === 'P0171', 'pending and permanent codes are listed apart');
+const frame = await call('read_freeze_frame');
+check(frame?.available && frame.code === 'P0171' && frame.readings?.speed?.value === 64 && frame.readings?.rpm?.value === 2350, 'the freeze frame shows when the fault happened');
 check(!('history' in (dtcs ?? {})), 'without a saved history, the codes come without one');
 
 // ---- 5b. The car's history (test/history.js tests it in depth) -------------------------
@@ -314,7 +317,10 @@ await call('clear_fault_codes', {}, { expectError: true });
 const cleared = await call('clear_fault_codes', { confirm: true });
 check(cleared?.cleared === true, 'clear should report success');
 const after = await call('read_fault_codes');
-check(after?.count === 0, 'no codes should remain after clearing');
+check(after?.count === 0 && after?.pending_codes?.length === 0, 'no codes should remain after clearing');
+check(after?.permanent_codes?.join() === 'P0171', 'except the permanent ones');
+const noFrame = await call('read_freeze_frame');
+check(noFrame?.available === false && !!noFrame.note, 'clearing erases the freeze frame: not an error, but a clear answer');
 // Clearing resets the self-tests, like on a real car: light off, every monitor incomplete.
 const readyAfter = await call('read_readiness');
 check(readyAfter?.mil_on === false && readyAfter?.incomplete?.length === readyAfter?.monitors?.length,

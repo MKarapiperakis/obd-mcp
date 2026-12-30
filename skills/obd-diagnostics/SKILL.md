@@ -11,7 +11,7 @@ The obd server reads the car; you do the reasoning. It returns raw facts (codes 
 
 1. **Connect first.** Call `get_status`. If not connected, call `list_adapters` and `connect`. If it's unclear which port, ask the user. `sim` is a simulator for trying things out.
 2. **Know the car (optional).** `get_status` shows the car if it is known. If it isn't and the user hasn't said, ask once for make, model, year and engine or fuel type, say they can skip it, and call `set_vehicle` if they answer. Don't ask again after a skip, and never hold up an urgent answer for it. Use it: manufacturer-specific codes (P1xxx) only make sense for a known make, diesels have different normal ranges, and many models have well-known weak points worth checking first. If the VIN was read, check that it agrees with what the user said.
-3. **Start broad, then narrow.** `read_readiness` and `read_fault_codes` first, then only the live data that tests your hypotheses. Don't dump all sensors without a reason.
+3. **Start broad, then narrow.** `read_readiness` and `read_fault_codes` first, `read_freeze_frame` when there is a stored or pending code, then only the live data that tests your hypotheses. Don't dump all sensors without a reason.
 4. **Combine readings.** A single value rarely proves anything. For example, a lean code is confirmed by positive fuel trims, and a vacuum leak is suggested when trims improve at higher rpm.
 5. **Report for a non-mechanic.** Plain language first, then detail. For every finding say: what it means, how sure you are, how urgent it is (safe to drive / get it checked soon / stop driving), and what the user can check themselves.
 6. **Match a workflow when one fits.** The `/obd:*` commands cover the common cases (check-engine, health-check, dashboard, battery-check, warm-up-test, fuel-trims, drive-log, clear-codes, used-car-check, mileage-check, emissions-ready, remember, history, export-report). For a free-text question, follow the closest one's steps.
@@ -59,6 +59,15 @@ Diesels differ (no throttle vacuum, different trims); say when a rule doesn't ap
 - First letter: **P** powertrain, **C** chassis, **B** body, **U** network. Second digit 0 = generic (same meaning on every car), 1 = manufacturer-specific (say that the exact meaning depends on the make).
 - Common families: P0100–P0199 air/fuel metering (P0171/P0174 lean, P0172/P0175 rich), P0300–P0309 misfire (last digit = cylinder, 0 = random), P0400s emissions (P0420 catalyst efficiency), P0500s speed/idle, P0700s transmission.
 - A code says which test failed, not which part is broken. Example: P0171 is often a vacuum leak, a dirty MAF or a weak fuel pump, rarely the O2 sensor itself.
+
+## Stored, pending and permanent codes, and the freeze frame
+
+- `codes`: stored and confirmed. `pending_codes`: noticed in this or the last drive, not confirmed; it may disappear by itself. Report it as an early sign, not as a diagnosis.
+- `permanent_codes`: emissions faults that clearing can't remove; the car removes them once its own test has passed, usually after some days of normal driving. Next to a stored code that is normal. **Without** the stored code, the codes were cleared recently and the repair isn't confirmed yet: normal after a repair, a red flag on a used car.
+- `null` instead of a list: the car gave no answer. Don't say that there are none.
+- **Freeze frame** (`read_freeze_frame`): the values at the moment the fault was stored, not now. Turn them into a sentence ("it happened at 64 km/h with a warm engine, about 20 minutes after starting") and use them: lean only at idle suggests a vacuum leak, lean under load weak fuel delivery or the air flow sensor; a misfire only when cold points elsewhere than one at speed. A usual car keeps one frame, for the code in `code`; it says nothing about the other codes.
+- Compare with live data taken in similar conditions. A parked, idling car can't confirm or rule out a fault that happened at speed; suggest a drive log for that.
+- Clearing codes erases the freeze frame: read it first. Include when the fault happened if the user saves it in the car's history.
 
 ## Fault codes from other modules (`read_module_codes`)
 

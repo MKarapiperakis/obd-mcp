@@ -119,6 +119,59 @@ for (const raw of ['UNABLE TO CONNECT', 'CAN ERROR', 'BUS INIT: ...ERROR', '?', 
   check(same(await elm.readDtcs(), []), '"NO DATA" means no codes');
 }
 
+// ---- Pending and permanent codes, and the freeze frame ---------------------------------
+console.log('Pending and permanent codes, freeze frame');
+{
+  const { elm } = await connected({ sim: new Simulator() });
+  check(same(await elm.readPendingDtcs(), { codes: ['P0101'] }) && same(await elm.readPermanentDtcs(), { codes: ['P0171'] }), 'pending (07) and permanent (0A) codes read');
+  const f = await elm.readFreezeFrame();
+  check(f.code === 'P0171' && !f.note && same(f.readings, {
+    speed: { value: 64, unit: 'km/h' }, rpm: { value: 2350, unit: 'rpm' }, coolant_temp: { value: 88, unit: '°C' },
+    engine_load: { value: 47.8, unit: '%' }, throttle_position: { value: 23.9, unit: '%' }, run_time_since_start: { value: 1260, unit: 's' },
+    short_term_fuel_trim_b1: { value: 12.5, unit: '%' }, long_term_fuel_trim_b1: { value: 7.8, unit: '%' },
+    maf_rate: { value: 14.2, unit: 'g/s' }, intake_air_temp: { value: 22, unit: '°C' }, control_module_voltage: { value: 14.15, unit: 'V' },
+  }), `every value of the freeze frame decoded (${JSON.stringify(f)})`);
+  await elm.clearDtcs();
+  const after = await elm.readFreezeFrame();
+  check(after.code === null && !after.readings && same(await elm.readPendingDtcs(), { codes: [] }) && same(await elm.readPermanentDtcs(), { codes: ['P0171'] }),
+    'clearing erases the freeze frame and the pending codes, not the permanent ones');
+}
+{
+  const { elm, adapter } = await connected({ sim: new Simulator() });
+  const sent = [];
+  const write = adapter.write.bind(adapter);
+  adapter.write = (s) => { sent.push(s.trim()); write(s); };
+  await elm.readFreezeFrame();
+  check(!sent.some((c) => c.startsWith('020B')) && sent.some((c) => c.startsWith('020C')), `only sensors that are in the frame are asked (${sent.join(' ')})`);
+}
+for (const raw of ['NO DATA', '7F 0A 11', 'CAN ERROR']) {
+  const { elm } = await connected({ replies: { '07': raw, '0A': raw } });
+  const [p, q] = [await elm.readPendingDtcs(), await elm.readPermanentDtcs()];
+  check(p.codes === null && p.note && q.codes === null && q.note, `"${raw}" is "unknown", never "no codes"`);
+}
+for (const raw of ['NO DATA', '7F 02 11']) {
+  const { elm } = await connected({ replies: { '020200': raw } });
+  const f = await elm.readFreezeFrame();
+  check(f.code === null && !!f.note, `freeze frame, "${raw}": none, with a note`);
+}
+{
+  const { elm } = await connected({ replies: { '020200': 'UNABLE TO CONNECT' } });
+  const err = await elm.readFreezeFrame().then(() => null, (e) => e);
+  check(/did not answer/.test(err?.message ?? ''), 'a car that does not answer is an error, not "no freeze frame"');
+}
+{
+  // An older car without the PID list, and a cut-off speed reply.
+  const { elm } = await connected({ replies: { '020000': 'NO DATA', '022000': 'NO DATA', '024000': 'NO DATA', '020D00': '42 0D 00' } });
+  const f = await elm.readFreezeFrame();
+  check(f.readings.rpm?.value === 2350 && !('speed' in f.readings) && !('oil_temp' in f.readings), 'without the PID list every sensor is asked; a cut-off value is left out');
+}
+{
+  // Engine and gearbox both answer. The same value is kept, different ones are not mixed.
+  const { elm } = await connected({ replies: { '020200': '42 02 00 01 71\r42 02 00 07 00', '020D00': '42 0D 00 40\r42 0D 00 40', '020C00': '42 0C 00 24 B8\r42 0C 00 10 00' } });
+  const f = await elm.readFreezeFrame();
+  check(f.code === 'P0171' && f.readings.speed.value === 64 && !('rpm' in f.readings) && /P0700/.test(f.note) && /rpm/.test(f.note), `two modules with a frame: values are not mixed (${f.note})`);
+}
+
 // ---- Bug 2: a late reply must not be handed to the next command ------------------------
 console.log('Late replies');
 for (const interrupt of [true, false]) {
